@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The Flutter template normally adds the INTERNET permission here for
+         hot reload / debugging. Aaral deliberately does not: the app must
+         have no network access in any build type. Hot reload will not work;
+         use full rebuilds. -->
+</manifest>

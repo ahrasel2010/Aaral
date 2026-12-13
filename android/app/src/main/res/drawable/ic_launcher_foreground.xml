@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Aaral mark: a bold gold "A" whose triangular counter holds a keyhole —
+     the initial itself is the vault door. Flat, one colour, readable at 48px.
+     Drawn inside the adaptive-icon safe zone (31-77 of the 108 canvas). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- A frame with triangular counter (even-odd cut-out) -->
+    <path
+        android:pathData="M54,31 L77,77 L66.88,77 L62.74,66.88 L45.26,66.88 L41.12,77 L31,77 Z M54,45.26 L59.06,58.14 L48.94,58.14 Z"
+        android:fillColor="#E3B778"
+        android:fillType="evenOdd"/>
+    <!-- keyhole inside the counter -->
+    <path
+        android:pathData="M54,51.7 m-2.53,0 a2.53,2.53 0 1,0 5.06,0 a2.53,2.53 0 1,0 -5.06,0"
+        android:fillColor="#E3B778"/>
+    <path
+        android:pathData="M52.85,53.54 L55.15,53.54 L55.84,61.36 L52.16,61.36 Z"
+        android:fillColor="#E3B778"/>
+</vector>

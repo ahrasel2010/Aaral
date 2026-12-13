@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generic notes pad: white page, ruled lines, binding holes.
+     Drawn inside the adaptive-icon safe zone (31-77 of 108). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- page -->
+    <path
+        android:pathData="M40,30 L68,30 a4,4 0 0,1 4,4 L72,74 a4,4 0 0,1 -4,4 L40,78 a4,4 0 0,1 -4,-4 L36,34 a4,4 0 0,1 4,-4 Z"
+        android:fillColor="#FFFFFF"/>
+    <!-- top binding strip -->
+    <path
+        android:pathData="M36,34 a4,4 0 0,1 4,-4 L68,30 a4,4 0 0,1 4,4 L72,40 L36,40 Z"
+        android:fillColor="#EF5350"/>
+    <!-- binding holes -->
+    <path
+        android:pathData="M44,35 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0 M54,35 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0 M64,35 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0"
+        android:fillColor="#FFFFFF"/>
+    <!-- ruled lines -->
+    <path
+        android:pathData="M42,48 L66,48 L66,51.5 L42,51.5 Z M42,57 L66,57 L66,60.5 L42,60.5 Z M42,66 L58,66 L58,69.5 L42,69.5 Z"
+        android:fillColor="#90A4AE"/>
+</vector>
