@@ -12,9 +12,14 @@ colour, no text, readable at small sizes; used for the adaptive
 launcher icon (with monochrome themed-icon support), legacy mipmaps,
 and the in-app logo mark.
 
-**Status: v0.5.0 test build (phase 5).** This is an early, unaudited build for
+**Status: v0.5.1 test build (phase 5 + photo-swipe fix).** This is an early, unaudited build for
 testing. Do not store your only copy of critical documents (NID,
 passport, etc.) in it yet. See "Limitations" below.
+
+**v0.5.1:** the photo viewer now swipes left/right through the photos
+of the tab/album it was opened from (grid order, with a counter);
+pinch or double-tap zooms, and while zoomed drags pan the photo
+instead of changing page. The PDF viewer got the same zoom/pan fix.
 
 **Updating to v0.3 from v0.2.1 — read this:** the original debug signing
 key was lost in a sandbox restart, so v0.3 is signed with a new test key
@@ -325,7 +330,7 @@ shared.
 
 Crypto core is pure Kotlin/JVM (`android/app/src/main/kotlin/app/aaral/vault/crypto`
 and `.../vault/`) with unit tests in
-`android/app/src/test/kotlin/app/aaral/vault/` (75 tests) covering
+`android/app/src/test/kotlin/app/aaral/vault/` (75 Kotlin tests, plus Flutter widget tests in `test/`) covering
 roundtrips, wrong PIN, tampering, chunk reordering, truncation, "copied
 to another device" unlock failure, v0.1 → v0.2 index migration against a
 real v0.1 vault fixture, albums, rename/search, PIN change, the biometric
@@ -348,7 +353,7 @@ encrypted intruder store (roundtrip, no plaintext on disk, deletion,
 50-photo pruning, path-traversal and corrupt/foreign-entry
 handling), and wrong-PIN failure counting through VaultManager.
 
-## Limitations of v0.5.0 (read before trusting it)
+## Limitations of v0.5.1 (read before trusting it)
 
 - **Recovery key = master key.** Anyone who has your 24 words can open
   the vault and any backup. Keep them written down offline, never in the
@@ -450,7 +455,7 @@ toolchain was assembled manually under `~/workspace/tools/`:
   retries while pre-fetching any missing Maven artifacts.
 - For the same socket reason, the crypto unit tests were compiled with
   the Kotlin compiler embeddable jar and run directly with JUnitCore
-  (75 tests, all passing) instead of the Gradle test worker. On a normal
+  (75 tests, all passing; `flutter test` runs the widget tests) instead of the Gradle test worker. On a normal
   machine `./gradlew :app:testDebugUnitTest` runs the same tests.
 - The resulting debug APK is ~151 MB because it is a universal debug
   build (all ABIs + JIT kernel blob). Release/split builds will be far

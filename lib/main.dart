@@ -5524,6 +5524,7 @@ class _ItemGridState extends State<ItemGrid> {
         builder: (_) => viewerFor(
           vault: widget.vault,
           item: item,
+          siblings: widget.items,
           albums: widget.albums,
           onChanged: widget.onChanged,
         ),
@@ -6853,6 +6854,7 @@ Future<void> moveItemFlow(
 Widget viewerFor({
   required VaultChannel vault,
   required VaultItem item,
+  List<VaultItem> siblings = const [],
   required List<Album> albums,
   required Future<void> Function() onChanged,
 }) {
@@ -6868,6 +6870,7 @@ Widget viewerFor({
     return ImageViewerScreen(
       vault: vault,
       item: item,
+      siblings: siblings,
       albums: albums,
       onChanged: onChanged,
     );
@@ -7015,6 +7018,10 @@ mixin _ItemActions<T extends StatefulWidget> on State<T> {
 class ImageViewerScreen extends StatefulWidget {
   final VaultChannel vault;
   final VaultItem item;
+
+  /// Items in the grid the photo was opened from, in grid order. The
+  /// viewer swipes through the photos among them.
+  final List<VaultItem> siblings;
   final List<Album> albums;
   final Future<void> Function() onChanged;
 
@@ -7022,6 +7029,7 @@ class ImageViewerScreen extends StatefulWidget {
     super.key,
     required this.vault,
     required this.item,
+    this.siblings = const [],
     required this.albums,
     required this.onChanged,
   });
@@ -7032,15 +7040,18 @@ class ImageViewerScreen extends StatefulWidget {
 
 class _ImageViewerScreenState extends State<ImageViewerScreen>
     with _ItemActions {
-  late VaultItem _item;
-  late Future<Uint8List?> _bytes;
+  late final List<VaultItem> _photos;
+  late final PageController _pageController;
+  final Map<String, Future<Uint8List?>> _bytesCache = {};
+  int _index = 0;
+  bool _zoomed = false;
 
   @override
   VaultChannel get vault => widget.vault;
   @override
-  VaultItem get item => _item;
+  VaultItem get item => _photos[_index];
   @override
-  set item(VaultItem value) => _item = value;
+  set item(VaultItem value) => _photos[_index] = value;
   @override
   List<Album> get albums => widget.albums;
   @override
@@ -7049,12 +7060,40 @@ class _ImageViewerScreenState extends State<ImageViewerScreen>
   @override
   void initState() {
     super.initState();
-    _item = widget.item;
-    _bytes = widget.vault.fileBytes(widget.item.id);
+    _photos = widget.siblings.where((i) => i.isImage).toList();
+    _index = _photos.indexWhere((i) => i.id == widget.item.id);
+    if (_index < 0) {
+      _photos = [widget.item];
+      _index = 0;
+    }
+    _pageController = PageController(initialPage: _index);
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  Future<Uint8List?> _bytesFor(VaultItem photo) =>
+      _bytesCache.putIfAbsent(photo.id, () => widget.vault.fileBytes(photo.id));
+
+  void _onPageChanged(int index) {
+    setState(() {
+      _index = index;
+      _zoomed = false;
+    });
+    // Keep decrypted bytes only for nearby photos.
+    final keep = {
+      for (var i = index - 1; i <= index + 1; i++)
+        if (i >= 0 && i < _photos.length) _photos[i].id,
+    };
+    _bytesCache.removeWhere((id, _) => !keep.contains(id));
   }
 
   @override
   Widget build(BuildContext context) {
+    final current = _photos[_index];
     return Scaffold(
       backgroundColor: const Color(0xFF06090F),
       appBar: AppBar(
@@ -7063,32 +7102,47 @@ class _ImageViewerScreenState extends State<ImageViewerScreen>
           icon: const Icon(Icons.arrow_back_rounded),
           onPressed: popWithResult,
         ),
-        title: Text(_item.name, overflow: TextOverflow.ellipsis),
+        title: Text(current.name, overflow: TextOverflow.ellipsis),
         actions: [menuButton()],
       ),
       body: Column(
         children: [
           Expanded(
-            child: FutureBuilder<Uint8List?>(
-              future: _bytes,
-              builder: (context, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final bytes = snapshot.data;
-                if (bytes == null || snapshot.hasError) {
-                  return const _EmptyState(
-                    icon: Icons.broken_image_outlined,
-                    title: 'Could not open this photo',
-                    message: 'The file may be damaged. Try again.',
-                  );
-                }
-                return InteractiveViewer(
-                  minScale: 0.5,
-                  maxScale: 6,
-                  child: Center(
-                    child: Image.memory(bytes, gaplessPlayback: true),
-                  ),
+            child: PageView.builder(
+              controller: _pageController,
+              itemCount: _photos.length,
+              // While zoomed in, one-finger drags pan the photo instead
+              // of changing page; at normal size they swipe between
+              // photos.
+              physics: _zoomed
+                  ? const NeverScrollableScrollPhysics()
+                  : const PageScrollPhysics(),
+              onPageChanged: _onPageChanged,
+              itemBuilder: (context, index) {
+                final photo = _photos[index];
+                return FutureBuilder<Uint8List?>(
+                  future: _bytesFor(photo),
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState != ConnectionState.done) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    final bytes = snapshot.data;
+                    if (bytes == null || snapshot.hasError) {
+                      return const _EmptyState(
+                        icon: Icons.broken_image_outlined,
+                        title: 'Could not open this photo',
+                        message: 'The file may be damaged. Try again.',
+                      );
+                    }
+                    return _ZoomableImage(
+                      bytes: bytes,
+                      onZoomChanged: (zoomed) {
+                        if (index == _index && zoomed != _zoomed && mounted) {
+                          setState(() => _zoomed = zoomed);
+                        }
+                      },
+                    );
+                  },
                 );
               },
             ),
@@ -7096,13 +7150,82 @@ class _ImageViewerScreenState extends State<ImageViewerScreen>
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
             child: Text(
-              '${formatSize(_item.size)} • Locked ${formatDate(_item.addedAt)}'
-              ' • Pinch to zoom',
+              '${_index + 1} / ${_photos.length} • '
+              '${formatSize(current.size)} • Locked ${formatDate(current.addedAt)}'
+              ' • Swipe for next photo • Pinch or double-tap to zoom',
               textAlign: TextAlign.center,
               style: const TextStyle(color: _kMuted, fontSize: 13),
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// A photo/PDF page that can be pinch- or double-tap-zoomed. Panning is
+/// only enabled while zoomed in, so at normal size one-finger drags go
+/// to the surrounding PageView (swipe between photos/pages) instead of
+/// being swallowed by the viewer.
+class _ZoomableImage extends StatefulWidget {
+  final Uint8List bytes;
+  final ValueChanged<bool> onZoomChanged;
+
+  const _ZoomableImage({required this.bytes, required this.onZoomChanged});
+
+  @override
+  State<_ZoomableImage> createState() => _ZoomableImageState();
+}
+
+class _ZoomableImageState extends State<_ZoomableImage> {
+  final _controller = TransformationController();
+  bool _zoomed = false;
+  Offset _doubleTapPosition = Offset.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onTransform);
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onTransform);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onTransform() {
+    final zoomed = _controller.value.getMaxScaleOnAxis() > 1.01;
+    if (zoomed != _zoomed) {
+      setState(() => _zoomed = zoomed);
+      widget.onZoomChanged(zoomed);
+    }
+  }
+
+  void _toggleZoom() {
+    if (_zoomed) {
+      _controller.value = Matrix4.identity();
+    } else {
+      const scale = 2.5;
+      final p = _doubleTapPosition;
+      _controller.value = Matrix4.identity()
+        ..translateByDouble(-p.dx * (scale - 1), -p.dy * (scale - 1), 0, 1)
+        ..scaleByDouble(scale, scale, scale, 1);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onDoubleTapDown: (details) => _doubleTapPosition = details.localPosition,
+      onDoubleTap: _toggleZoom,
+      child: InteractiveViewer(
+        transformationController: _controller,
+        minScale: 1,
+        maxScale: 6,
+        panEnabled: _zoomed,
+        child: Center(child: Image.memory(widget.bytes, gaplessPlayback: true)),
       ),
     );
   }
@@ -7131,6 +7254,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> with _ItemActions {
   int? _pages;
   String? _error;
   int _current = 0;
+  bool _zoomed = false;
   final _pageController = PageController();
   final Map<int, Future<Uint8List?>> _pageCache = {};
 
@@ -7231,7 +7355,15 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> with _ItemActions {
                   child: PageView.builder(
                     controller: _pageController,
                     itemCount: pages,
-                    onPageChanged: (i) => setState(() => _current = i),
+                    // While a page is zoomed in, drags pan it instead
+                    // of turning the page.
+                    physics: _zoomed
+                        ? const NeverScrollableScrollPhysics()
+                        : const PageScrollPhysics(),
+                    onPageChanged: (i) => setState(() {
+                      _current = i;
+                      _zoomed = false;
+                    }),
                     itemBuilder: (context, page) {
                       return FutureBuilder<Uint8List?>(
                         future: _pageBytes(page),
@@ -7251,16 +7383,15 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> with _ItemActions {
                               ),
                             );
                           }
-                          return InteractiveViewer(
-                            minScale: 1,
-                            maxScale: 5,
-                            child: Center(
-                              child: Image.memory(
-                                bytes,
-                                fit: BoxFit.contain,
-                                gaplessPlayback: true,
-                              ),
-                            ),
+                          return _ZoomableImage(
+                            bytes: bytes,
+                            onZoomChanged: (zoomed) {
+                              if (page == _current &&
+                                  zoomed != _zoomed &&
+                                  mounted) {
+                                setState(() => _zoomed = zoomed);
+                              }
+                            },
                           );
                         },
                       );

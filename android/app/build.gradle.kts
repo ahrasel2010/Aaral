@@ -17,10 +17,10 @@ android {
         applicationId = "app.aaral.vault"
         minSdk = 26
         targetSdk = flutter.targetSdkVersion
-        // Keep in sync with pubspec.yaml version (0.5.0+10). Set explicitly so
+        // Keep in sync with pubspec.yaml version (0.5.1+11). Set explicitly so
         // direct Gradle builds (without the Flutter tool) also stamp it right.
-        versionCode = 10
-        versionName = "0.5.0"
+        versionCode = 11
+        versionName = "0.5.1"
     }
 
     signingConfigs {
