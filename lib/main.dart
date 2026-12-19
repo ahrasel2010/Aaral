@@ -364,6 +364,12 @@ class VaultSettings {
   final bool driveConnected;
   final int driveLastBackupMs;
 
+  /// Optional Telegram backup (real vault only), beside Drive.
+  /// Either medium, or both, may be connected.
+  final bool telegramConfigured;
+  final bool telegramConnected;
+  final int telegramLastBackupMs;
+
   /// App disguise + intruder selfie (real vault only; neutral
   /// defaults in a decoy session so nothing is revealed there).
   /// [disguise] is aaral | calculator | notes | weather.
@@ -389,6 +395,9 @@ class VaultSettings {
     this.driveConfigured = false,
     this.driveConnected = false,
     this.driveLastBackupMs = 0,
+    this.telegramConfigured = false,
+    this.telegramConnected = false,
+    this.telegramLastBackupMs = 0,
     this.disguise = 'aaral',
     this.intruderEnabled = false,
     this.cameraPermission = false,
@@ -838,6 +847,10 @@ class VaultChannel {
       driveConfigured: r?['driveConfigured'] as bool? ?? false,
       driveConnected: r?['driveConnected'] as bool? ?? false,
       driveLastBackupMs: (r?['driveLastBackupMs'] as num?)?.toInt() ?? 0,
+      telegramConfigured: r?['telegramConfigured'] as bool? ?? false,
+      telegramConnected: r?['telegramConnected'] as bool? ?? false,
+      telegramLastBackupMs:
+          (r?['telegramLastBackupMs'] as num?)?.toInt() ?? 0,
       disguise: r?['disguise'] as String? ?? 'aaral',
       intruderEnabled: r?['intruderEnabled'] as bool? ?? false,
       cameraPermission: r?['cameraPermission'] as bool? ?? false,
@@ -998,6 +1011,93 @@ class VaultChannel {
         );
         return r?['status'] as String? ?? 'error';
       });
+
+  // ---- Telegram backup (optional, second medium beside Drive) -----------
+  // Each user enters their own api_id/api_hash from my.telegram.org;
+  // nothing is embedded. Statuses: ok | waitPhone | waitCode |
+  // waitPassword | notConfigured | badCredentials | notConnected |
+  // noRecovery | noBackup | locked | wrongPhrase | corrupt | error.
+  // The map also carries stage/configured/connected/accountName/
+  // lastBackupMs/error. Only the encrypted backup is transferred.
+
+  Future<Map<String, dynamic>> telegramStatus() => _guardSystemUi(() async {
+    final r = await _channel.invokeMapMethod<String, dynamic>(
+      'telegramStatus',
+    );
+    return r ?? const {'status': 'error'};
+  });
+
+  Future<Map<String, dynamic>> telegramConnect({
+    String? apiId,
+    String? apiHash,
+  }) => _guardSystemUi(() async {
+    final r = await _channel.invokeMapMethod<String, dynamic>(
+      'telegramConnect',
+      {'apiId': apiId, 'apiHash': apiHash},
+    );
+    return r ?? const {'status': 'error'};
+  });
+
+  Future<Map<String, dynamic>> telegramSubmitPhone(String phone) =>
+      _guardSystemUi(() async {
+        final r = await _channel.invokeMapMethod<String, dynamic>(
+          'telegramSubmitPhone',
+          {'phone': phone},
+        );
+        return r ?? const {'status': 'error'};
+      });
+
+  Future<Map<String, dynamic>> telegramSubmitCode(String code) =>
+      _guardSystemUi(() async {
+        final r = await _channel.invokeMapMethod<String, dynamic>(
+          'telegramSubmitCode',
+          {'code': code},
+        );
+        return r ?? const {'status': 'error'};
+      });
+
+  Future<Map<String, dynamic>> telegramSubmitPassword(String password) =>
+      _guardSystemUi(() async {
+        final r = await _channel.invokeMapMethod<String, dynamic>(
+          'telegramSubmitPassword',
+          {'password': password},
+        );
+        return r ?? const {'status': 'error'};
+      });
+
+  Future<Map<String, dynamic>> telegramDisconnect() async {
+    final r = await _channel.invokeMapMethod<String, dynamic>(
+      'telegramDisconnect',
+    );
+    return r ?? const {'status': 'error'};
+  }
+
+  Future<Map<String, dynamic>> telegramBackupNow() =>
+      _guardSystemUi(() async {
+        final r = await _channel.invokeMapMethod<String, dynamic>(
+          'telegramBackupNow',
+        );
+        return r ?? const {'status': 'error'};
+      });
+
+  Future<Map<String, dynamic>> telegramDeleteBackup() =>
+      _guardSystemUi(() async {
+        final r = await _channel.invokeMapMethod<String, dynamic>(
+          'telegramDeleteBackup',
+        );
+        return r ?? const {'status': 'error'};
+      });
+
+  Future<Map<String, dynamic>> telegramRestore(
+    String phrase,
+    String newPin,
+  ) => _guardSystemUi(() async {
+    final r = await _channel.invokeMapMethod<String, dynamic>(
+      'telegramRestore',
+      {'phrase': phrase, 'newPin': newPin},
+    );
+    return r ?? const {'status': 'error'};
+  });
 
   // ---- app disguise + intruder selfie (real vault only) ------------------
   // The native side refuses these in a decoy session; the UI also
@@ -1964,6 +2064,14 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
                 onTap: () => Navigator.pop(context, 'drive'),
               ),
               ListTile(
+                leading: const Icon(Icons.send_outlined),
+                title: const Text('Restore from Telegram'),
+                subtitle: const Text(
+                  'Log in to the Telegram account holding your backup',
+                ),
+                onTap: () => Navigator.pop(context, 'telegram'),
+              ),
+              ListTile(
                 leading: const Icon(Icons.folder_open_outlined),
                 title: const Text('Restore from a backup file'),
                 subtitle: const Text('Choose a .aaralbak file'),
@@ -1982,6 +2090,10 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
         replacesExisting: false,
       );
       if (ok && mounted) await _enterHome();
+      return;
+    }
+    if (choice == 'telegram') {
+      await _restoreFromTelegramFirstRun();
       return;
     }
     // Drive: connect first (asks for the Client ID if setup is new),
@@ -2082,6 +2194,162 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
           'That recovery key does not open this backup. Nothing changed.',
         'corrupt' =>
           'The Drive backup is damaged or not an Aaral backup. '
+              'Nothing changed.',
+        _ => 'Restore failed. Nothing changed.',
+      }, duration: const Duration(seconds: 6));
+    }
+  }
+
+  /// First-run restore from Telegram: own api_id/api_hash, phone,
+  /// code, 2FA if set, then recovery key + new PIN, then download.
+  Future<void> _restoreFromTelegramFirstRun() async {
+    Future<String?> ask(String title, String body, String label,
+        {bool obscure = false,
+        TextInputType keyboard = TextInputType.text}) {
+      final controller = TextEditingController();
+      return showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(body),
+              const SizedBox(height: 14),
+              TextField(
+                controller: controller,
+                obscureText: obscure,
+                keyboardType: keyboard,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  labelText: label,
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.pop(context, controller.text.trim()),
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    var r = await _vault.telegramStatus();
+    if (!mounted) return;
+    if (r['configured'] != true) {
+      final apiId = await ask(
+        'Restore from Telegram',
+        'Enter your own api_id from my.telegram.org (API '
+            'development tools), then log in to the account holding '
+            'your backup.',
+        'api_id',
+        keyboard: TextInputType.number,
+      );
+      if (apiId == null || apiId.isEmpty || !mounted) return;
+      final apiHash = await ask(
+        'Restore from Telegram',
+        'Now paste the api_hash from my.telegram.org.',
+        'api_hash',
+        obscure: true,
+      );
+      if (apiHash == null || apiHash.isEmpty || !mounted) return;
+      r = await _vault.telegramConnect(apiId: apiId, apiHash: apiHash);
+    } else {
+      r = await _vault.telegramConnect();
+    }
+    while (mounted && r['status'] != 'ok') {
+      final status = r['status'] as String? ?? 'error';
+      if (status == 'waitPhone') {
+        final phone = await ask(
+          'Telegram login',
+          'Enter your Telegram phone number in international format.',
+          'Phone number',
+          keyboard: TextInputType.phone,
+        );
+        if (phone == null || phone.isEmpty || !mounted) return;
+        r = await _vault.telegramSubmitPhone(phone);
+      } else if (status == 'waitCode') {
+        final code = await ask(
+          'Telegram login',
+          'Enter the login code Telegram sent you.',
+          'Login code',
+          keyboard: TextInputType.number,
+        );
+        if (code == null || code.isEmpty || !mounted) return;
+        r = await _vault.telegramSubmitCode(code);
+      } else if (status == 'waitPassword') {
+        final password = await ask(
+          'Telegram login',
+          'Your account has two-step verification. Enter its password.',
+          '2FA password',
+          obscure: true,
+        );
+        if (password == null || password.isEmpty || !mounted) return;
+        r = await _vault.telegramSubmitPassword(password);
+      } else {
+        showSnack(
+          context,
+          (r['error'] as String?) ??
+              'Could not connect Telegram. Try again.',
+          duration: const Duration(seconds: 6),
+        );
+        return;
+      }
+      final error = r['error'] as String?;
+      if (mounted && error != null && error.isNotEmpty) {
+        showSnack(context, error, duration: const Duration(seconds: 6));
+      }
+    }
+    if (!mounted) return;
+    final phrase = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const PhraseEntryScreen(
+          title: 'Restore from Telegram',
+          subtitle:
+              'Enter the 24-word recovery key for this backup. '
+              'Without it the backup cannot be opened.',
+        ),
+      ),
+    );
+    if (phrase == null || !mounted) return;
+    String? newPin;
+    final pinDone = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _TwoStepPinScreen(
+          title: 'Set a PIN for this vault',
+          subtitle: 'This PIN will open the restored vault on this phone.',
+          onDone: (pin) async {
+            newPin = pin;
+            return null;
+          },
+        ),
+      ),
+    );
+    if (pinDone != true || newPin == null || !mounted) return;
+    final result = await _vault.telegramRestore(phrase, newPin!);
+    if (!mounted) return;
+    if (result['status'] == 'ok') {
+      await _enterHome();
+    } else {
+      showSnack(context, switch (result['status']) {
+        'noBackup' =>
+          'No Aaral backup was found in this Telegram account.',
+        'wrongPhrase' =>
+          'That recovery key does not open this backup. Nothing changed.',
+        'corrupt' =>
+          'The Telegram backup is damaged or not an Aaral backup. '
               'Nothing changed.',
         _ => 'Restore failed. Nothing changed.',
       }, duration: const Duration(seconds: 6));
@@ -4440,6 +4708,364 @@ class _SettingsTab extends StatelessWidget {
     if (context.mounted) showSnack(context, 'Google Drive disconnected.');
   }
 
+  // ---- Telegram backup flows (optional, beside Drive) --------------------
+  // Login: the user's own api_id/api_hash from my.telegram.org, then
+  // phone number, code, and 2FA password if the account has one.
+  // Honest warning shown before connecting: the backup is encrypted
+  // and Telegram cannot read it, but losing the Telegram account
+  // loses this copy.
+
+  String _telegramStatusMessage(Map<String, dynamic> r) {
+    final status = r['status'] as String? ?? 'error';
+    final error = r['error'] as String?;
+    return switch (status) {
+      'badCredentials' =>
+        'That api_id/api_hash does not look right. Check them at '
+            'my.telegram.org and try again.',
+      'notConfigured' =>
+        'Telegram is not set up yet. Enter your api_id and api_hash '
+            'from my.telegram.org first.',
+      'notConnected' =>
+        'Telegram is not connected. Connect it in Settings first.',
+      'noRecovery' =>
+        'Set up your recovery key first — the Telegram backup can '
+            'only be opened with it.',
+      'noBackup' =>
+        'No Aaral backup was found in your Telegram account.',
+      'locked' => 'Unlock the vault first, then try again.',
+      'wrongPhrase' =>
+        'That recovery key does not open this backup. Nothing changed.',
+      'corrupt' =>
+        'The Telegram backup is damaged or not an Aaral backup. '
+            'Nothing changed.',
+      'samePin' => 'Choose a PIN different from the decoy PIN.',
+      _ => error ?? 'Something went wrong with Telegram. Try again.',
+    };
+  }
+
+  Future<String?> _telegramTextDialog(
+    BuildContext context, {
+    required String title,
+    required String body,
+    required String label,
+    String hint = '',
+    bool obscure = false,
+    TextInputType keyboard = TextInputType.text,
+  }) {
+    final controller = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(body),
+            const SizedBox(height: 16),
+            TextField(
+              controller: controller,
+              obscureText: obscure,
+              keyboardType: keyboard,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: label,
+                hintText: hint,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, controller.text.trim()),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _telegramConnectFlow(BuildContext context) async {
+    var r = await vault.telegramStatus();
+    if (!context.mounted) return;
+    if (r['configured'] != true) {
+      final apiId = await _telegramTextDialog(
+        context,
+        title: 'Connect Telegram',
+        body:
+            'Telegram backup keeps the same encrypted backup in a '
+            'private channel in your own Telegram account. Telegram '
+            'cannot read it — only your recovery key can open it. '
+            'But if you lose the Telegram account, this backup is '
+            'lost with it.\n\n'
+            'First, enter your own api_id and api_hash from '
+            'my.telegram.org (API development tools). They stay on '
+            'this phone, encrypted.',
+        label: 'api_id',
+        hint: 'e.g. 12345678',
+        keyboard: TextInputType.number,
+      );
+      if (apiId == null || apiId.isEmpty || !context.mounted) return;
+      final apiHash = await _telegramTextDialog(
+        context,
+        title: 'Connect Telegram',
+        body: 'Now paste the api_hash from my.telegram.org.',
+        label: 'api_hash',
+        obscure: true,
+      );
+      if (apiHash == null || apiHash.isEmpty || !context.mounted) return;
+      showSnack(context, 'Connecting to Telegram...');
+      r = await vault.telegramConnect(apiId: apiId, apiHash: apiHash);
+      if (!context.mounted) return;
+    } else {
+      showSnack(context, 'Connecting to Telegram...');
+      r = await vault.telegramConnect();
+      if (!context.mounted) return;
+    }
+    // Walk the login stages until ready or cancelled.
+    while (true) {
+      final status = r['status'] as String? ?? 'error';
+      if (status == 'ok') {
+        await onSettingsChanged();
+        if (context.mounted) {
+          showSnack(
+            context,
+            'Telegram connected. Your encrypted backup will sync '
+            'to your private Aaral Backup channel.',
+            duration: const Duration(seconds: 6),
+          );
+        }
+        return;
+      }
+      if (status == 'waitPhone') {
+        final phone = await _telegramTextDialog(
+          context,
+          title: 'Telegram login',
+          body:
+              'Enter your Telegram phone number in international '
+              'format. Telegram will send a login code.',
+          label: 'Phone number',
+          hint: '+8801XXXXXXXXX',
+          keyboard: TextInputType.phone,
+        );
+        if (phone == null || phone.isEmpty || !context.mounted) return;
+        r = await vault.telegramSubmitPhone(phone);
+      } else if (status == 'waitCode') {
+        final code = await _telegramTextDialog(
+          context,
+          title: 'Telegram login',
+          body: 'Enter the login code Telegram sent you.',
+          label: 'Login code',
+          keyboard: TextInputType.number,
+        );
+        if (code == null || code.isEmpty || !context.mounted) return;
+        r = await vault.telegramSubmitCode(code);
+      } else if (status == 'waitPassword') {
+        final password = await _telegramTextDialog(
+          context,
+          title: 'Telegram login',
+          body:
+              'Your account has two-step verification. Enter its '
+              'password.',
+          label: '2FA password',
+          obscure: true,
+        );
+        if (password == null || password.isEmpty || !context.mounted) {
+          return;
+        }
+        r = await vault.telegramSubmitPassword(password);
+      } else {
+        if (context.mounted) {
+          showSnack(
+            context,
+            _telegramStatusMessage(r),
+            duration: const Duration(seconds: 6),
+          );
+        }
+        return;
+      }
+      if (!context.mounted) return;
+      // A stage that did not move means the input was rejected;
+      // the native side carries the reason in 'error'.
+      final error = r['error'] as String?;
+      if (error != null && error.isNotEmpty) {
+        showSnack(context, error, duration: const Duration(seconds: 6));
+      }
+    }
+  }
+
+  Future<void> _telegramBackupFlow(BuildContext context) async {
+    if (!settings.hasRecovery) {
+      showSnack(
+        context,
+        _telegramStatusMessage(const {'status': 'noRecovery'}),
+        duration: const Duration(seconds: 6),
+      );
+      return;
+    }
+    showSnack(context, 'Backing up to Telegram...');
+    final r = await vault.telegramBackupNow();
+    await onSettingsChanged();
+    if (!context.mounted) return;
+    showSnack(
+      context,
+      r['status'] == 'ok'
+          ? 'Encrypted backup saved to your Telegram channel.'
+          : _telegramStatusMessage(r),
+      duration: const Duration(seconds: 6),
+    );
+  }
+
+  Future<void> _telegramRestoreFlow(BuildContext context) async {
+    final phrase = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const PhraseEntryScreen(
+          title: 'Restore from Telegram',
+          subtitle:
+              'Enter the 24-word recovery key for this backup. '
+              'Without it the backup cannot be opened.',
+        ),
+      ),
+    );
+    if (phrase == null || !context.mounted) return;
+    String? newPin;
+    final pinDone = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _TwoStepPinScreen(
+          title: 'Set a PIN for this vault',
+          subtitle: 'This PIN will open the restored vault on this phone.',
+          onDone: (pin) async {
+            newPin = pin;
+            return null;
+          },
+        ),
+      ),
+    );
+    if (pinDone != true || newPin == null || !context.mounted) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(
+          Icons.warning_amber_rounded,
+          color: _kDanger,
+          size: 34,
+        ),
+        title: const Text('Replace this vault?'),
+        content: const Text(
+          'Restoring from Telegram replaces the current vault — its '
+          'PIN and every file locked in it — with the backup. '
+          'This cannot be undone.\n\n'
+          'If the backup or recovery key is wrong, nothing changes.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Restore'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !context.mounted) return;
+    showSnack(context, 'Downloading backup from Telegram...');
+    final r = await vault.telegramRestore(phrase, newPin!);
+    if (!context.mounted) return;
+    if (r['status'] == 'ok') {
+      await onReload();
+      await onSettingsChanged();
+      if (context.mounted) {
+        showSnack(
+          context,
+          'Backup restored from Telegram. This is now your vault.',
+        );
+      }
+    } else {
+      showSnack(
+        context,
+        _telegramStatusMessage(r),
+        duration: const Duration(seconds: 6),
+      );
+    }
+  }
+
+  Future<void> _telegramDeleteFlow(BuildContext context) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.cloud_off_outlined, color: _kDanger, size: 34),
+        title: const Text('Delete cloud backup?'),
+        content: const Text(
+          'The encrypted backup in your private Aaral Backup '
+          'Telegram channel will be permanently deleted. Files in '
+          'the vault on this phone are not affected, and a new '
+          'backup will be created the next time the vault changes '
+          '(unless you disconnect).',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !context.mounted) return;
+    final r = await vault.telegramDeleteBackup();
+    await onSettingsChanged();
+    if (!context.mounted) return;
+    showSnack(
+      context,
+      r['status'] == 'ok'
+          ? 'Telegram backup deleted.'
+          : _telegramStatusMessage(r),
+      duration: const Duration(seconds: 6),
+    );
+  }
+
+  Future<void> _telegramDisconnectFlow(BuildContext context) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Disconnect Telegram?'),
+        content: const Text(
+          'Aaral will log out of Telegram and automatic backup '
+          'will stop. The encrypted backup already in your '
+          'Aaral Backup channel stays there until you delete it '
+          'with "Delete cloud backup" or from Telegram itself.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Disconnect'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !context.mounted) return;
+    await vault.telegramDisconnect();
+    await onSettingsChanged();
+    if (context.mounted) showSnack(context, 'Telegram disconnected.');
+  }
+
   Future<void> _recoveryKeyFlow(BuildContext context) async {
     if (settings.hasRecovery) {
       final pin = await Navigator.push<String>(
@@ -5019,6 +5645,90 @@ class _SettingsTab extends StatelessWidget {
                   subtitle: const Text('Stop automatic Drive backup'),
                   trailing: const Icon(Icons.chevron_right, color: _kMuted),
                   onTap: () => _driveDisconnectFlow(context),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 18),
+          _SettingsSection(
+            title: 'Telegram backup',
+            children: [
+              ListTile(
+                leading: Icon(
+                  settings.telegramConnected
+                      ? Icons.send_rounded
+                      : Icons.send_outlined,
+                  color: settings.telegramConnected ? _kAccent : null,
+                ),
+                title: Text(
+                  settings.telegramConnected
+                      ? 'Telegram connected'
+                      : 'Connect Telegram',
+                ),
+                subtitle: Text(
+                  settings.telegramConnected
+                      ? settings.telegramLastBackupMs > 0
+                            ? 'Encrypted backup syncs automatically '
+                                  'to your private Aaral Backup channel. '
+                                  'Last backup: '
+                                  '${formatDate(settings.telegramLastBackupMs)}.'
+                            : 'Encrypted backup will sync automatically '
+                                  'to your private Aaral Backup channel '
+                                  'after you lock, unlock or delete files.'
+                      : 'Keep an encrypted backup in your own Telegram '
+                            'account instead of, or as well as, Google '
+                            'Drive. Telegram cannot read it — only your '
+                            'recovery key can open it. But if you lose '
+                            'the Telegram account, this backup is lost '
+                            'with it.',
+                ),
+                trailing: const Icon(Icons.chevron_right, color: _kMuted),
+                onTap: settings.telegramConnected
+                    ? null
+                    : () => _telegramConnectFlow(context),
+              ),
+              if (settings.telegramConnected) ...[
+                const Divider(height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  leading: const Icon(Icons.cloud_upload_outlined),
+                  title: const Text('Back up now'),
+                  subtitle: const Text(
+                    'Upload the encrypted backup to Telegram right away',
+                  ),
+                  trailing: const Icon(Icons.chevron_right, color: _kMuted),
+                  onTap: () => _telegramBackupFlow(context),
+                ),
+                const Divider(height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  leading: const Icon(Icons.cloud_download_outlined),
+                  title: const Text('Restore from Telegram'),
+                  subtitle: const Text(
+                    'Replace this vault with the Telegram backup '
+                    '(recovery key required)',
+                  ),
+                  trailing: const Icon(Icons.chevron_right, color: _kMuted),
+                  onTap: () => _telegramRestoreFlow(context),
+                ),
+                const Divider(height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  leading: const Icon(Icons.cloud_off_outlined),
+                  title: const Text('Delete cloud backup'),
+                  subtitle: const Text(
+                    'Permanently delete the backup from your '
+                    'Aaral Backup channel',
+                  ),
+                  trailing: const Icon(Icons.chevron_right, color: _kMuted),
+                  onTap: () => _telegramDeleteFlow(context),
+                ),
+                const Divider(height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  leading: const Icon(Icons.link_off_rounded),
+                  title: const Text('Disconnect'),
+                  subtitle: const Text(
+                    'Log out of Telegram and stop automatic backup',
+                  ),
+                  trailing: const Icon(Icons.chevron_right, color: _kMuted),
+                  onTap: () => _telegramDisconnectFlow(context),
                 ),
               ],
             ],

@@ -245,7 +245,7 @@ const guideChaptersEn = <GuideChapter>[
         'is no reset.',
   ),
   GuideChapter(
-    'Backup & Google Drive sync',
+    'Backup, Google Drive & Telegram sync',
     '1. Settings → Export encrypted backup saves a .aaralbak file. '
         'It is encrypted and can only be opened with your recovery '
         'key. Keep a copy somewhere safe (another phone, computer or '
@@ -262,7 +262,21 @@ const guideChaptersEn = <GuideChapter>[
         '4. After connecting, backup uploads automatically after you '
         'lock, unlock or delete files. You can also tap Back up now, '
         'Restore from Drive, Delete cloud backup, or Disconnect in '
-        'Settings.',
+        'Settings.\n'
+        '5. Telegram backup (optional): Settings → Connect Telegram. '
+        'You can use Drive, Telegram, or both together — whichever '
+        'you connect syncs automatically. First enter your own '
+        'api_id and api_hash from my.telegram.org (API development '
+        'tools), then log in with your phone number, the code '
+        'Telegram sends, and your 2FA password if you have one. '
+        'The same encrypted backup goes to a private "Aaral Backup" '
+        'channel in your own Telegram account. Telegram cannot read '
+        'it — only your recovery key can open it. But be careful: '
+        'if you lose the Telegram account or it is banned, this '
+        'backup is lost with it, so keep the recovery key and, '
+        'ideally, a second copy somewhere else. Back up now, '
+        'Restore from Telegram, Delete cloud backup and Disconnect '
+        'are in Settings, just like Drive.',
   ),
   GuideChapter(
     'Folder access & auto-delete',
@@ -444,7 +458,7 @@ const guideChaptersBn = <GuideChapter>[
         'নেই।',
   ),
   GuideChapter(
-    'ব্যাকআপ ও Google Drive sync',
+    'ব্যাকআপ, Google Drive ও Telegram sync',
     '১. Settings → Export encrypted backup দিলে একটি '
         '.aaralbak ফাইল তৈরি হয়। এটি এনক্রিপ্ট করা, শুধু '
         'recovery key দিয়েই খোলা যায়। কপিটি নিরাপদ জায়গায় '
@@ -462,7 +476,21 @@ const guideChaptersBn = <GuideChapter>[
         '৪. Connect করার পর ফাইল লক, আনলক বা মুছলেই ব্যাকআপ '
         'নিজে থেকে আপলোড হয়। Settings থেকে Back up now, '
         'Restore from Drive, Delete cloud backup বা Disconnect-ও '
-        'করা যায়।',
+        'করা যায়।\n'
+        '৫. Telegram ব্যাকআপ (ঐচ্ছিক): Settings → Connect Telegram। '
+        'Drive, Telegram, অথবা দুটোই একসঙ্গে ব্যবহার করা যায় — '
+        'যেটা connect করবেন সেটাতেই নিজে থেকে ব্যাকআপ যাবে। প্রথমে '
+        'my.telegram.org (API development tools) থেকে নিজের api_id '
+        'ও api_hash বসাতে হবে, তারপর ফোন নম্বর, Telegram-এর পাঠানো '
+        'কোড, আর 2FA থাকলে পাসওয়ার্ড দিয়ে লগইন করতে হবে। একই '
+        'এনক্রিপ্ট করা ব্যাকআপ আপনার নিজের Telegram অ্যাকাউন্টের '
+        'private "Aaral Backup" channel-এ যাবে। Telegram এটি পড়তে '
+        'পারে না — শুধু recovery key দিয়ে খোলা যায়। তবে সাবধান: '
+        'Telegram অ্যাকাউন্ট হারালে বা ব্যান হলে এই ব্যাকআপও হারিয়ে '
+        'যাবে, তাই recovery key যত্নে রাখুন এবং সম্ভব হলে আরেকটি '
+        'কপি অন্য জায়গায়ও রাখুন। Back up now, Restore from '
+        'Telegram, Delete cloud backup ও Disconnect Settings-এই '
+        'আছে, Drive-এর মতোই।',
   ),
   GuideChapter(
     'Folder access ও Auto-delete',

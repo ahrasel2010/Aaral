@@ -17,10 +17,21 @@ android {
         applicationId = "app.aaral.vault"
         minSdk = 26
         targetSdk = flutter.targetSdkVersion
-        // Keep in sync with pubspec.yaml version (0.5.1+11). Set explicitly so
+        // Keep in sync with pubspec.yaml version (0.6.0+12). Set explicitly so
         // direct Gradle builds (without the Flutter tool) also stamp it right.
-        versionCode = 11
-        versionName = "0.5.1"
+        versionCode = 12
+        versionName = "0.6.0"
+    }
+
+    // TDLib (optional Telegram backup): Java API jar + libtdjni.so are
+    // built from the pinned tdlib/td commit (ba53e6a, TDLib 1.8.72,
+    // same pin as TeleVault) into tdlib-out/ at the repo root.
+    // tdlib-out/ is gitignored — binaries are never committed; see
+    // README "Telegram backup" for how to rebuild them.
+    sourceSets {
+        getByName("main") {
+            jniLibs.directories.add("../../tdlib-out/libs")
+        }
     }
 
     signingConfigs {
@@ -80,6 +91,8 @@ dependencies {
     // (drive.appdata scope only; see DriveConfig).
     implementation("com.google.android.gms:play-services-auth:21.3.0")
     testImplementation("junit:junit:4.13.2")
+    // TDLib Java API (org.drinkless.tdlib), built with libtdjni.so.
+    implementation(files("../../tdlib-out/tdlib.jar"))
 }
 
 flutter {

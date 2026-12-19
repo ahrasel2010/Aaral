@@ -50,6 +50,7 @@ import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import app.aaral.vault.media.MediaNames
+import app.aaral.vault.telegram.TelegramBackup
 import app.aaral.vault.security.Disguise
 import app.aaral.vault.security.IntruderCamera
 import app.aaral.vault.security.IntruderPolicy
@@ -117,6 +118,12 @@ class MainActivity : FlutterFragmentActivity() {
     }
     private val driveHandler = Handler(Looper.getMainLooper())
     private var driveBackupRunnable: Runnable? = null
+
+    /** Optional Telegram backup (real vault only), beside Drive. */
+    private val telegram: TelegramBackup by lazy {
+        TelegramBackup(this, prefs())
+    }
+    private var telegramBackupRunnable: Runnable? = null
 
     /** A Drive action waiting for Google authorization to finish. */
     private class PendingDriveAuth(
@@ -194,8 +201,10 @@ class MainActivity : FlutterFragmentActivity() {
                 runAsync(result) {
                     val r = vaultManager.unlock(pin.toCharArray())
                     if (r is ManagerUnlock.Success && !r.decoy &&
-                        prefs().getBoolean(PREF_DRIVE_PENDING, false)) {
-                        scheduleDriveBackup()
+                        (prefs().getBoolean(PREF_DRIVE_PENDING, false) ||
+                            prefs().getBoolean(
+                                TelegramBackup.PREF_PENDING, false))) {
+                        scheduleCloudBackups()
                     }
                     // Intruder selfie: from the 3rd consecutive wrong
                     // PIN, photograph whoever is holding the phone.
@@ -276,7 +285,7 @@ class MainActivity : FlutterFragmentActivity() {
                 val id = call.argument<String>("id") ?: return badArgs(result)
                 runAsync(result) {
                     vault.delete(id)
-                    scheduleDriveBackup()
+                    scheduleCloudBackups()
                     true
                 }
             }
@@ -307,7 +316,7 @@ class MainActivity : FlutterFragmentActivity() {
                     ?: return badArgs(result)
                 runAsync(result) {
                     val r = unlockItems(ids)
-                    if ((r["unlocked"] as? Int ?: 0) > 0) scheduleDriveBackup()
+                    if ((r["unlocked"] as? Int ?: 0) > 0) scheduleCloudBackups()
                     r
                 }
             }
@@ -388,6 +397,17 @@ class MainActivity : FlutterFragmentActivity() {
                         prefs().getBoolean(PREF_DRIVE_CONNECTED, false)),
                     "driveLastBackupMs" to if (vaultManager.activeIsDecoy) 0L
                         else prefs().getLong(PREF_DRIVE_LAST_BACKUP, 0L),
+                    // Telegram backup is real-vault only too: a decoy
+                    // session must not reveal it exists.
+                    "telegramConfigured" to
+                        (!vaultManager.activeIsDecoy &&
+                            telegram.hasCredentials()),
+                    "telegramConnected" to
+                        (!vaultManager.activeIsDecoy &&
+                            telegram.isConnected),
+                    "telegramLastBackupMs" to
+                        if (vaultManager.activeIsDecoy) 0L
+                        else telegram.lastBackupMs(),
                     // App disguise + intruder selfie are real-vault
                     // only: a decoy session must not reveal that either
                     // feature exists, so report neutral defaults there.
@@ -510,6 +530,38 @@ class MainActivity : FlutterFragmentActivity() {
                 val newPin = call.argument<String>("newPin")
                     ?: return badArgs(result)
                 driveAction("restore", result, phrase, newPin)
+            }
+            // ---- Telegram backup (optional, real vault only) ----
+            "telegramStatus" -> telegramStatus(result)
+            "telegramConnect" -> {
+                val apiId = call.argument<String>("apiId")
+                val apiHash = call.argument<String>("apiHash")
+                telegramConnect(apiId, apiHash, result)
+            }
+            "telegramSubmitPhone" -> {
+                val phone = call.argument<String>("phone")
+                    ?: return badArgs(result)
+                telegramSubmit(result) { telegram.submitPhone(phone) }
+            }
+            "telegramSubmitCode" -> {
+                val code = call.argument<String>("code")
+                    ?: return badArgs(result)
+                telegramSubmit(result) { telegram.submitCode(code) }
+            }
+            "telegramSubmitPassword" -> {
+                val password = call.argument<String>("password")
+                    ?: return badArgs(result)
+                telegramSubmit(result) { telegram.submitPassword(password) }
+            }
+            "telegramDisconnect" -> telegramDisconnect(result)
+            "telegramBackupNow" -> telegramBackupNow(result)
+            "telegramDeleteBackup" -> telegramDeleteBackup(result)
+            "telegramRestore" -> {
+                val phrase = call.argument<String>("phrase")
+                    ?: return badArgs(result)
+                val newPin = call.argument<String>("newPin")
+                    ?: return badArgs(result)
+                telegramRestore(phrase, newPin, result)
             }
             // ---- app disguise + intruder selfie (real vault only) ----
             "getDisguise" -> {
@@ -1275,14 +1327,215 @@ class MainActivity : FlutterFragmentActivity() {
      * retried after the next unlock — it never pops sign-in UI by
      * itself.
      */
-    private fun scheduleDriveBackup() {
-        if (!prefs().getBoolean(PREF_DRIVE_CONNECTED, false)) return
+    private fun scheduleCloudBackups() {
         if (vaultManager.activeIsDecoy) return
-        prefs().edit().putBoolean(PREF_DRIVE_PENDING, true).apply()
-        driveBackupRunnable?.let { driveHandler.removeCallbacks(it) }
-        val runnable = Runnable { runAutoDriveBackup() }
-        driveBackupRunnable = runnable
-        driveHandler.postDelayed(runnable, 20_000)
+        if (prefs().getBoolean(PREF_DRIVE_CONNECTED, false)) {
+            prefs().edit().putBoolean(PREF_DRIVE_PENDING, true).apply()
+            driveBackupRunnable?.let { driveHandler.removeCallbacks(it) }
+            val runnable = Runnable { runAutoDriveBackup() }
+            driveBackupRunnable = runnable
+            driveHandler.postDelayed(runnable, 20_000)
+        }
+        if (telegram.isConnected) {
+            prefs().edit()
+                .putBoolean(TelegramBackup.PREF_PENDING, true).apply()
+            telegramBackupRunnable?.let {
+                driveHandler.removeCallbacks(it)
+            }
+            val runnable = Runnable { runAutoTelegramBackup() }
+            telegramBackupRunnable = runnable
+            driveHandler.postDelayed(runnable, 20_000)
+        }
+    }
+
+    private fun runAutoTelegramBackup() {
+        if (!telegram.isConnected) return
+        if (!prefs().getBoolean(TelegramBackup.PREF_PENDING, false)) {
+            return
+        }
+        if (vaultManager.activeIsDecoy || !vaultManager.real.isUnlocked) {
+            return // stays pending; retried after next unlock
+        }
+        if (!vaultManager.real.hasRecoverySlot()) return
+        executor.execute {
+            val status = telegramUploadBackup()
+            if (status == "ok") {
+                prefs().edit()
+                    .putBoolean(TelegramBackup.PREF_PENDING, false)
+                    .apply()
+            }
+        }
+    }
+
+    // ---- Telegram backup (optional, real vault only) -----------------------
+    // Second optional backup medium beside Google Drive; the user may
+    // use either or both. The same encrypted .aaralbak goes to a
+    // private channel in the user's own Telegram account. Telegram
+    // cannot read it (recovery key required), but losing the Telegram
+    // account loses this copy — the UI and guide say so plainly.
+
+    private fun telegramStateMap(status: String): Map<String, Any?> =
+        mapOf(
+            "status" to status,
+            "stage" to telegram.stage,
+            "configured" to telegram.hasCredentials(),
+            "connected" to telegram.isConnected,
+            "accountName" to telegram.accountName,
+            "lastBackupMs" to telegram.lastBackupMs(),
+            "error" to telegram.lastError)
+
+    private fun telegramStatus(result: MethodChannel.Result) {
+        if (vaultManager.activeIsDecoy) {
+            result.success(mapOf("status" to "error"))
+            return
+        }
+        executor.execute {
+            val stage = telegram.ensureStarted()
+            mainHandler.post {
+                result.success(telegramStateMap(
+                    if (stage == TelegramBackup.STAGE_READY) "ok"
+                    else stage))
+            }
+        }
+    }
+
+    private fun telegramConnect(apiId: String?, apiHash: String?,
+                                result: MethodChannel.Result) {
+        if (vaultManager.activeIsDecoy) {
+            result.success(mapOf("status" to "error"))
+            return
+        }
+        executor.execute {
+            if (!apiId.isNullOrBlank() || !apiHash.isNullOrBlank()) {
+                if (!telegram.saveCredentials(
+                        apiId ?: "", apiHash ?: "")) {
+                    mainHandler.post {
+                        result.success(telegramStateMap("badCredentials"))
+                    }
+                    return@execute
+                }
+            }
+            val stage = telegram.ensureStarted()
+            mainHandler.post {
+                result.success(telegramStateMap(
+                    if (stage == TelegramBackup.STAGE_READY) "ok"
+                    else stage))
+            }
+        }
+    }
+
+    private fun telegramSubmit(result: MethodChannel.Result,
+                               action: () -> String) {
+        if (vaultManager.activeIsDecoy) {
+            result.success(mapOf("status" to "error"))
+            return
+        }
+        executor.execute {
+            val stage = try {
+                action()
+            } catch (e: Exception) {
+                TelegramBackup.STAGE_ERROR
+            }
+            mainHandler.post {
+                result.success(telegramStateMap(
+                    if (stage == TelegramBackup.STAGE_READY) "ok"
+                    else stage))
+            }
+        }
+    }
+
+    private fun telegramDisconnect(result: MethodChannel.Result) {
+        if (vaultManager.activeIsDecoy) {
+            result.success(mapOf("status" to "error"))
+            return
+        }
+        executor.execute {
+            telegram.disconnect()
+            prefs().edit()
+                .putBoolean(TelegramBackup.PREF_PENDING, false).apply()
+            mainHandler.post {
+                result.success(telegramStateMap("ok"))
+            }
+        }
+    }
+
+    /** Exports the encrypted backup to a temp file and uploads it. */
+    private fun telegramUploadBackup(): String {
+        if (vaultManager.activeIsDecoy || !vaultManager.real.isUnlocked) {
+            return "locked"
+        }
+        if (!vaultManager.real.hasRecoverySlot()) return "noRecovery"
+        val tmpDir = File(filesDir, "tmp").apply { mkdirs() }
+        val tmp = File(tmpDir, "telegram-backup.aaralbak")
+        return try {
+            tmp.outputStream().use { out ->
+                vaultManager.exportBackup(out)
+            }
+            telegram.uploadBackup(tmp)
+        } catch (e: Exception) {
+            "error"
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun telegramBackupNow(result: MethodChannel.Result) {
+        if (vaultManager.activeIsDecoy) {
+            result.success(mapOf("status" to "error"))
+            return
+        }
+        executor.execute {
+            val status = telegramUploadBackup()
+            if (status == "ok") {
+                prefs().edit()
+                    .putBoolean(TelegramBackup.PREF_PENDING, false)
+                    .apply()
+            }
+            mainHandler.post {
+                result.success(telegramStateMap(status))
+            }
+        }
+    }
+
+    private fun telegramDeleteBackup(result: MethodChannel.Result) {
+        if (vaultManager.activeIsDecoy) {
+            result.success(mapOf("status" to "error"))
+            return
+        }
+        executor.execute {
+            val status = telegram.deleteBackups()
+            mainHandler.post {
+                result.success(telegramStateMap(status))
+            }
+        }
+    }
+
+    private fun telegramRestore(phrase: String, newPin: String,
+                                result: MethodChannel.Result) {
+        if (vaultManager.activeIsDecoy) {
+            result.success(mapOf("status" to "error"))
+            return
+        }
+        executor.execute {
+            val tmpDir = File(filesDir, "tmp").apply { mkdirs() }
+            val tmp = File(tmpDir, "telegram-restore.aaralbak")
+            val status = try {
+                val download = telegram.downloadLatestBackup(tmp)
+                if (download != "ok") download
+                else tmp.inputStream().use { input ->
+                    vaultManager.restoreBackup(
+                        input, RecoveryPhrase.normalize(phrase),
+                        newPin.toCharArray())
+                }
+            } catch (e: Exception) {
+                "error"
+            } finally {
+                tmp.delete()
+            }
+            mainHandler.post {
+                result.success(telegramStateMap(status))
+            }
+        }
     }
 
     private fun runAutoDriveBackup() {
@@ -1293,7 +1546,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
         if (!vaultManager.real.hasRecoverySlot()) return
         if (pendingDriveAuth != null) {
-            scheduleDriveBackup()
+            scheduleCloudBackups()
             return
         }
         pendingDriveAuth = PendingDriveAuth(null, "backup")
@@ -1480,7 +1733,7 @@ class MainActivity : FlutterFragmentActivity() {
             val mapped = if (alreadyDeleted > 0 &&
                 status in setOf("kept", "declined", "unsupported")
             ) "partial" else status
-            if (imported > 0) scheduleDriveBackup()
+            if (imported > 0) scheduleCloudBackups()
             mainHandler.post {
                 result.success(mapOf(
                     "imported" to imported, "failed" to failed,
@@ -1571,7 +1824,7 @@ class MainActivity : FlutterFragmentActivity() {
             val mapped = if (alreadyDeleted > 0 &&
                 status in setOf("kept", "declined", "unsupported")
             ) "partial" else status
-            if (imported > 0) scheduleDriveBackup()
+            if (imported > 0) scheduleCloudBackups()
             mainHandler.post {
                 result.success(mapOf(
                     "imported" to imported, "failed" to failed,
@@ -1752,7 +2005,7 @@ class MainActivity : FlutterFragmentActivity() {
             pending.unresolved > 0 -> "partial"
             else -> "deleted"
         }
-        if (pending.imported > 0) scheduleDriveBackup()
+        if (pending.imported > 0) scheduleCloudBackups()
         pending.result.success(mapOf(
             "imported" to pending.imported,
             "failed" to pending.failed,
@@ -3128,6 +3381,6 @@ class MainActivity : FlutterFragmentActivity() {
         private const val PREF_INTRUDER_LAST_SEEN = "intruder_last_seen_ms"
         private const val INTRUDER_KEY_ALIAS = "aaral_intruder_key_v1"
         private const val PREF_GUIDE_LANGUAGE = "guide_language"
-        private const val APP_VERSION = "0.5.0"
+        private const val APP_VERSION = "0.6.0"
     }
 }

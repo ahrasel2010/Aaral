@@ -46,3 +46,6 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# TDLib build output (jar + libtdjni.so), rebuilt from pinned source
+/tdlib-out/

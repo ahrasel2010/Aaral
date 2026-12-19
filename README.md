@@ -3,8 +3,8 @@
 Offline-core, ad-free privacy vault for Android with real AES-256
 encryption. Your private photos, videos and documents, out of sight —
 no account, no ads, no analytics. The vault works fully without a
-network; the only online feature is the optional Google Drive backup
-you can connect in Settings (see below). The app UI is in English.
+network; the only online features are the optional Google Drive and
+Telegram backups you can connect in Settings (see below). The app UI is in English.
 
 **Logo (v0.3.4):** a bold gold "A" on deep navy, its triangular counter
 holding a keyhole — the initial itself is the vault door. One flat
@@ -12,11 +12,12 @@ colour, no text, readable at small sizes; used for the adaptive
 launcher icon (with monochrome themed-icon support), legacy mipmaps,
 and the in-app logo mark.
 
-**Status: v0.5.1 test build (phase 5 + photo-swipe fix).** This is an early, unaudited build for
+**Status: v0.6.0 test build (phase 6: Telegram backup).** This is an early, unaudited build for
 testing. Do not store your only copy of critical documents (NID,
 passport, etc.) in it yet. See "Limitations" below.
 
-**v0.5.1:** the photo viewer now swipes left/right through the photos
+**v0.6.0:** optional Telegram backup beside Google Drive (below) —
+use either medium, or both. **v0.5.1:** the photo viewer now swipes left/right through the photos
 of the tab/album it was opened from (grid order, with a counter);
 pinch or double-tap zooms, and while zoomed drags pan the photo
 instead of changing page. The PDF viewer got the same zoom/pan fix.
@@ -156,6 +157,48 @@ This is why the app now has the INTERNET permission: offline core,
 optional Drive sync. Nothing else is sent anywhere — no ads, no
 analytics, no trackers, no developer server.
 
+## Telegram backup (v0.6.0, optional)
+
+Settings → "Connect Telegram" is a second backup medium beside
+Google Drive; connect either one, or both — whichever is connected
+syncs automatically after lock/unlock/delete (debounced, retried
+after the next unlock, never popping login UI by itself). What
+syncs is exactly the same encrypted `.aaralbak` backup, uploaded via
+TDLib to a private **"Aaral Backup" channel** in your own Telegram
+account (created on first backup; backups over Telegram's 2 GB
+per-file limit are split into parts and rejoined on restore).
+Telegram cannot read it — only your 24-word recovery key can open
+it. **Honest warning:** if you lose the Telegram account or it is
+banned, this copy of the backup is lost with it; keep the recovery
+key safe and ideally a second copy elsewhere (e.g. Drive as well).
+
+Login uses **your own api_id/api_hash** from my.telegram.org (API
+development tools) — nothing is embedded in the app, the same rule
+as TeleVault. Enter them in Settings, then your phone number, the
+login code Telegram sends, and your 2FA password if you have one.
+Credentials and the TDLib database key are stored encrypted with an
+Android Keystore key; the TDLib session lives in app-private
+storage with its database encrypted. Settings also has **Back up
+now**, **Restore from Telegram** (recovery key + new PIN, atomic),
+**Delete cloud backup** (deletes the backup messages from the
+channel) and **Disconnect** (logs out and wipes the session and
+stored credentials). Restore from Telegram is also offered on the
+setup screen of a fresh install. The decoy vault never syncs and
+Telegram settings are hidden inside it.
+
+TDLib is built from source at the pinned tdlib/td commit
+`ba53e6aefe05047ca11c476bfad519c5d580e7d5` (TDLib 1.8.72, same pin
+as TeleVault) into `tdlib-out/` at the repo root (`tdlib.jar` +
+`libs/arm64-v8a/libtdjni.so`); `tdlib-out/` is gitignored and
+binaries are never committed. To rebuild: clone tdlib/td at that
+commit, run `example/android/build-openssl.sh` and
+`build-tdlib.sh <sdk> <ndk> '' '' Java 26 arm64-v8a`, then copy the
+jar and `libtdjni.so` into `tdlib-out/`. Note: the sandbox build
+machine cannot link the usual LTO/`-Oz` RelWithDebInfo build (linker
+OOM), so the shipped test APK uses a plain Release native build —
+`libtdjni.so` is ~33 MB before APK compression, noticeably larger
+than an LTO build would be.
+
 ## App disguise & intruder selfie (v0.5.0)
 
 Both live in Settings inside the **real vault only** — a decoy session
@@ -277,8 +320,8 @@ auto-lock, screenshot blocking, no INTERNET permission,
   same on older Android.
 - `WRITE_EXTERNAL_STORAGE` (maxSdk 28): writing unlocked files back
   to Pictures/Downloads on Android 8–9 only.
-- `INTERNET`: only for the optional Google Drive backup above. With
-  Drive not connected, nothing leaves the phone.
+- `INTERNET`: only for the optional Google Drive / Telegram backups
+  above. With neither connected, nothing leaves the phone.
 - `MANAGE_EXTERNAL_STORAGE`: only for the optional auto-delete
   switch (see above); folder access needs no permission at all
   beyond the per-folder grant you give.
@@ -353,7 +396,7 @@ encrypted intruder store (roundtrip, no plaintext on disk, deletion,
 50-photo pruning, path-traversal and corrupt/foreign-entry
 handling), and wrong-PIN failure counting through VaultManager.
 
-## Limitations of v0.5.1 (read before trusting it)
+## Limitations of v0.6.0 (read before trusting it)
 
 - **Recovery key = master key.** Anyone who has your 24 words can open
   the vault and any backup. Keep them written down offline, never in the
@@ -374,7 +417,11 @@ handling), and wrong-PIN failure counting through VaultManager.
   refresh behaviour and front-camera capture vary by phone maker.
   Drive sync needs the one-time Google Cloud setup described above and
   real-device verification; until the OAuth Client ID is set it
-  reports "not set up yet" and does nothing.
+  reports "not set up yet" and does nothing. Telegram backup needs
+  your own api_id/api_hash and a real Telegram login, and likewise
+  needs real-device verification (login flow, channel creation,
+  upload/download, flood-wait behaviour); losing the Telegram
+  account loses that backup copy.
 - Deleting gallery originals needs your consent in Android's dialog
   unless you granted folder access for that folder or enabled
   auto-delete — no app can delete them silently without one of
@@ -426,7 +473,7 @@ cd .. && flutter build apk --debug               # or: cd android && ./gradlew :
 Note: the debug/profile manifests deliberately omit the INTERNET
 permission the Flutter template normally adds, so hot reload / debugger
 attach will not work in debug builds. Use full rebuilds. (The release
-manifest has INTERNET for the optional Drive sync only.)
+manifest has INTERNET for the optional Drive/Telegram backup only.)
 
 ### Building inside the Muse sandbox
 
