@@ -124,6 +124,19 @@ class DriveClient(private val accessToken: String) {
         request("DELETE", "$API/files/$id")
     }
 
+    /**
+     * Email of the Google account this token belongs to, via Drive's
+     * about endpoint, so Settings can show which account is
+     * connected. Best-effort and display-only: callers treat any
+     * failure as "unknown" and never block a backup on it.
+     */
+    fun accountEmail(): String? {
+        val fields = URLEncoder.encode(
+            "user(emailAddress,displayName)", "UTF-8")
+        val json = request("GET", "$API/about?fields=$fields")
+        return DriveConfig.parseAccountEmail(json)
+    }
+
     // ---- plumbing -----------------------------------------------------------
 
     private fun copyFile(file: File, out: OutputStream) {

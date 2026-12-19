@@ -397,6 +397,10 @@ class MainActivity : FlutterFragmentActivity() {
                         prefs().getBoolean(PREF_DRIVE_CONNECTED, false)),
                     "driveLastBackupMs" to if (vaultManager.activeIsDecoy) 0L
                         else prefs().getLong(PREF_DRIVE_LAST_BACKUP, 0L),
+                    // Which Google account is connected (v0.6.1),
+                    // learned on connect/backup; null in decoy.
+                    "driveEmail" to if (vaultManager.activeIsDecoy) null
+                        else prefs().getString(PREF_DRIVE_EMAIL, null),
                     // Telegram backup is real-vault only too: a decoy
                     // session must not reveal it exists.
                     "telegramConfigured" to
@@ -408,6 +412,22 @@ class MainActivity : FlutterFragmentActivity() {
                     "telegramLastBackupMs" to
                         if (vaultManager.activeIsDecoy) 0L
                         else telegram.lastBackupMs(),
+                    // Which Telegram account is connected (v0.6.1):
+                    // name, @username, phone and cached profile
+                    // photo, so Settings can say "Connected as ..."
+                    // instead of a bare yes/no. All null in decoy.
+                    "telegramAccountName" to
+                        if (vaultManager.activeIsDecoy) null
+                        else telegram.profile?.name,
+                    "telegramAccountUsername" to
+                        if (vaultManager.activeIsDecoy) null
+                        else telegram.profile?.username,
+                    "telegramAccountPhone" to
+                        if (vaultManager.activeIsDecoy) null
+                        else telegram.profile?.phone,
+                    "telegramAccountPhotoPath" to
+                        if (vaultManager.activeIsDecoy) null
+                        else telegramPhotoPath(),
                     // App disguise + intruder selfie are real-vault
                     // only: a decoy session must not reveal that either
                     // feature exists, so report neutral defaults there.
@@ -519,6 +539,7 @@ class MainActivity : FlutterFragmentActivity() {
                 prefs().edit()
                     .putBoolean(PREF_DRIVE_CONNECTED, false)
                     .remove(PREF_DRIVE_FILE_ID)
+                    .remove(PREF_DRIVE_EMAIL)
                     .apply()
                 result.success(mapOf("status" to "ok"))
             }
@@ -1204,6 +1225,15 @@ class MainActivity : FlutterFragmentActivity() {
         executor.execute {
             val client = DriveClient(token)
             try {
+                // Learn which Google account this is (v0.6.1) so
+                // Settings can show it. Best-effort/display-only:
+                // a failure here never blocks the backup itself.
+                try {
+                    client.accountEmail()?.let { email ->
+                        prefs().edit()
+                            .putString(PREF_DRIVE_EMAIL, email).apply()
+                    }
+                } catch (e: Exception) { /* keep previous email */ }
                 when (pending.action) {
                     "connect" -> {
                         val existing = client.findBackup()
@@ -1217,11 +1247,15 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                         finishDriveAuth("ok", mapOf(
                             "hasBackup" to (existing != null),
+                            "accountEmail" to prefs().getString(
+                                PREF_DRIVE_EMAIL, null),
                             "modifiedTime" to existing?.modifiedTime))
                     }
                     "backup" -> {
                         val status = driveUploadBackup(client)
                         finishDriveAuth(status, mapOf(
+                            "accountEmail" to prefs().getString(
+                                PREF_DRIVE_EMAIL, null),
                             "lastBackupMs" to prefs().getLong(
                                 PREF_DRIVE_LAST_BACKUP, 0L)))
                     }
@@ -1374,13 +1408,20 @@ class MainActivity : FlutterFragmentActivity() {
     // cannot read it (recovery key required), but losing the Telegram
     // account loses this copy — the UI and guide say so plainly.
 
+    /** Cached Telegram profile photo path, only while the file exists. */
+    private fun telegramPhotoPath(): String? =
+        telegram.profile?.photoPath?.takeIf { File(it).isFile }
+
     private fun telegramStateMap(status: String): Map<String, Any?> =
         mapOf(
             "status" to status,
             "stage" to telegram.stage,
             "configured" to telegram.hasCredentials(),
             "connected" to telegram.isConnected,
-            "accountName" to telegram.accountName,
+            "accountName" to telegram.profile?.name,
+            "accountUsername" to telegram.profile?.username,
+            "accountPhone" to telegram.profile?.phone,
+            "accountPhotoPath" to telegramPhotoPath(),
             "lastBackupMs" to telegram.lastBackupMs(),
             "error" to telegram.lastError)
 
@@ -1391,6 +1432,11 @@ class MainActivity : FlutterFragmentActivity() {
         }
         executor.execute {
             val stage = telegram.ensureStarted()
+            // Ready session: refresh name/@username/phone/photo so
+            // the reply (and Settings) show the real account.
+            if (stage == TelegramBackup.STAGE_READY) {
+                telegram.refreshProfile()
+            }
             mainHandler.post {
                 result.success(telegramStateMap(
                     if (stage == TelegramBackup.STAGE_READY) "ok"
@@ -1416,6 +1462,9 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
             val stage = telegram.ensureStarted()
+            if (stage == TelegramBackup.STAGE_READY) {
+                telegram.refreshProfile()
+            }
             mainHandler.post {
                 result.success(telegramStateMap(
                     if (stage == TelegramBackup.STAGE_READY) "ok"
@@ -1435,6 +1484,9 @@ class MainActivity : FlutterFragmentActivity() {
                 action()
             } catch (e: Exception) {
                 TelegramBackup.STAGE_ERROR
+            }
+            if (stage == TelegramBackup.STAGE_READY) {
+                telegram.refreshProfile()
             }
             mainHandler.post {
                 result.success(telegramStateMap(
@@ -3372,6 +3424,7 @@ class MainActivity : FlutterFragmentActivity() {
         private const val PREF_DRIVE_FILE_ID = "drive_file_id"
         private const val PREF_DRIVE_LAST_BACKUP = "drive_last_backup_ms"
         private const val PREF_DRIVE_PENDING = "drive_backup_pending"
+        private const val PREF_DRIVE_EMAIL = "drive_account_email"
         private const val MAX_PICK = 50
         private const val THUMB_MAX_PX = 512
         private const val BIO_KEY_ALIAS = "aaral_biometric_key_v1"
@@ -3381,6 +3434,6 @@ class MainActivity : FlutterFragmentActivity() {
         private const val PREF_INTRUDER_LAST_SEEN = "intruder_last_seen_ms"
         private const val INTRUDER_KEY_ALIAS = "aaral_intruder_key_v1"
         private const val PREF_GUIDE_LANGUAGE = "guide_language"
-        private const val APP_VERSION = "0.6.0"
+        private const val APP_VERSION = "0.6.1"
     }
 }

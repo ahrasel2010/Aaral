@@ -137,4 +137,73 @@ object TelegramBackupLogic {
         if (id <= 0) return false
         return apiHash.trim().matches(Regex("[0-9a-fA-F]{32}"))
     }
+
+    // ---- connected-account identity (v0.6.1) ------------------------------
+    // Settings must say plainly WHICH Telegram account is connected
+    // (photo, name, @username, phone) or that login is not finished.
+    // These pure helpers turn TDLib's GetMe fields into display values.
+
+    /** "First Last" from GetMe, or null when both parts are blank. */
+    fun displayName(firstName: String?, lastName: String?): String? =
+        listOfNotNull(firstName, lastName)
+            .map { it.trim().replace(Regex("\\s+"), " ") }
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+            .ifEmpty { null }
+
+    /**
+     * The account's public username without the "@", from TDLib's
+     * activeUsernames (first non-blank wins), or null when the
+     * account has no username.
+     */
+    fun normalizeUsername(activeUsernames: Array<String>?): String? =
+        activeUsernames
+            ?.map { it.trim().removePrefix("@") }
+            ?.firstOrNull { it.isNotEmpty() }
+
+    /** "@username" for display, or null when there is none. */
+    fun formatUsername(username: String?): String? {
+        val clean = username?.trim()?.removePrefix("@")
+        return if (clean.isNullOrEmpty()) null else "@$clean"
+    }
+
+    /**
+     * Phone number for display in international format. TDLib returns
+     * digits without the leading "+" (e.g. "8801XXXXXXXXX"); the "+"
+     * is added back. Null when the account reports no number.
+     */
+    fun formatPhone(phoneNumber: String?): String? {
+        val raw = phoneNumber?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val digits = raw.filter { it.isDigit() }
+        if (digits.isEmpty()) return null
+        return "+$digits"
+    }
+
+    /** Avatar fallback letter when the account has no profile photo. */
+    fun accountInitial(name: String?, username: String?): String {
+        val source = name?.trim()?.firstOrNull { it.isLetterOrDigit() }
+            ?: username?.trim()?.removePrefix("@")
+                ?.firstOrNull { it.isLetterOrDigit() }
+        return source?.uppercase() ?: "?"
+    }
+
+    /**
+     * One-line identity for snackbars, e.g.
+     * "AH Rasel (@ahrasel, +8801XXXXXXXXX)". Parts that are missing
+     * are left out; null when nothing is known.
+     */
+    fun profileSummary(name: String?, username: String?,
+                       phone: String?): String? {
+        val details = listOfNotNull(
+            formatUsername(username), formatPhone(phone))
+        val cleanName = name?.trim()?.ifEmpty { null }
+        return when {
+            cleanName != null && details.isNotEmpty() ->
+                "$cleanName (${details.joinToString(", ")})"
+            cleanName != null -> cleanName
+            details.isNotEmpty() -> details.joinToString(", ")
+            else -> null
+        }
+    }
 }

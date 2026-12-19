@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -364,11 +365,25 @@ class VaultSettings {
   final bool driveConnected;
   final int driveLastBackupMs;
 
+  /// Email of the connected Google account, once known (learned on
+  /// connect/backup). Null in a decoy session and before the first
+  /// successful Drive operation of this version.
+  final String? driveEmail;
+
   /// Optional Telegram backup (real vault only), beside Drive.
   /// Either medium, or both, may be connected.
   final bool telegramConfigured;
   final bool telegramConnected;
   final int telegramLastBackupMs;
+
+  /// Which Telegram account is connected (name, username without
+  /// "@", phone with "+", cached profile-photo path in the
+  /// app-private cache). All null in a decoy session, before login
+  /// finishes, and after disconnect.
+  final String? telegramAccountName;
+  final String? telegramAccountUsername;
+  final String? telegramAccountPhone;
+  final String? telegramAccountPhotoPath;
 
   /// App disguise + intruder selfie (real vault only; neutral
   /// defaults in a decoy session so nothing is revealed there).
@@ -395,9 +410,14 @@ class VaultSettings {
     this.driveConfigured = false,
     this.driveConnected = false,
     this.driveLastBackupMs = 0,
+    this.driveEmail,
     this.telegramConfigured = false,
     this.telegramConnected = false,
     this.telegramLastBackupMs = 0,
+    this.telegramAccountName,
+    this.telegramAccountUsername,
+    this.telegramAccountPhone,
+    this.telegramAccountPhotoPath,
     this.disguise = 'aaral',
     this.intruderEnabled = false,
     this.cameraPermission = false,
@@ -847,10 +867,14 @@ class VaultChannel {
       driveConfigured: r?['driveConfigured'] as bool? ?? false,
       driveConnected: r?['driveConnected'] as bool? ?? false,
       driveLastBackupMs: (r?['driveLastBackupMs'] as num?)?.toInt() ?? 0,
+      driveEmail: r?['driveEmail'] as String?,
       telegramConfigured: r?['telegramConfigured'] as bool? ?? false,
       telegramConnected: r?['telegramConnected'] as bool? ?? false,
-      telegramLastBackupMs:
-          (r?['telegramLastBackupMs'] as num?)?.toInt() ?? 0,
+      telegramLastBackupMs: (r?['telegramLastBackupMs'] as num?)?.toInt() ?? 0,
+      telegramAccountName: r?['telegramAccountName'] as String?,
+      telegramAccountUsername: r?['telegramAccountUsername'] as String?,
+      telegramAccountPhone: r?['telegramAccountPhone'] as String?,
+      telegramAccountPhotoPath: r?['telegramAccountPhotoPath'] as String?,
       disguise: r?['disguise'] as String? ?? 'aaral',
       intruderEnabled: r?['intruderEnabled'] as bool? ?? false,
       cameraPermission: r?['cameraPermission'] as bool? ?? false,
@@ -977,12 +1001,18 @@ class VaultChannel {
   // noRecovery | noBackup | locked | wrongPhrase | corrupt | samePin |
   // error. Only the encrypted backup is ever transferred.
 
-  Future<String> driveConnect({String? clientId}) => _guardSystemUi(() async {
-    final r = await _channel.invokeMapMethod<String, dynamic>('driveConnect', {
-      'clientId': clientId,
-    });
-    return r?['status'] as String? ?? 'error';
-  });
+  /// Returns (status, connected account email when known).
+  Future<({String status, String? email})> driveConnect({String? clientId}) =>
+      _guardSystemUi(() async {
+        final r = await _channel.invokeMapMethod<String, dynamic>(
+          'driveConnect',
+          {'clientId': clientId},
+        );
+        return (
+          status: r?['status'] as String? ?? 'error',
+          email: r?['accountEmail'] as String?,
+        );
+      });
 
   Future<String> driveDisconnect() async {
     final r = await _channel.invokeMapMethod<String, dynamic>(
@@ -1018,12 +1048,13 @@ class VaultChannel {
   // waitPassword | notConfigured | badCredentials | notConnected |
   // noRecovery | noBackup | locked | wrongPhrase | corrupt | error.
   // The map also carries stage/configured/connected/accountName/
-  // lastBackupMs/error. Only the encrypted backup is transferred.
+  // accountUsername/accountPhone/accountPhotoPath/lastBackupMs/
+  // error, so Settings can show exactly which account is connected
+  // (or which login step is still waiting). Only the encrypted
+  // backup is transferred.
 
   Future<Map<String, dynamic>> telegramStatus() => _guardSystemUi(() async {
-    final r = await _channel.invokeMapMethod<String, dynamic>(
-      'telegramStatus',
-    );
+    final r = await _channel.invokeMapMethod<String, dynamic>('telegramStatus');
     return r ?? const {'status': 'error'};
   });
 
@@ -1072,13 +1103,12 @@ class VaultChannel {
     return r ?? const {'status': 'error'};
   }
 
-  Future<Map<String, dynamic>> telegramBackupNow() =>
-      _guardSystemUi(() async {
-        final r = await _channel.invokeMapMethod<String, dynamic>(
-          'telegramBackupNow',
-        );
-        return r ?? const {'status': 'error'};
-      });
+  Future<Map<String, dynamic>> telegramBackupNow() => _guardSystemUi(() async {
+    final r = await _channel.invokeMapMethod<String, dynamic>(
+      'telegramBackupNow',
+    );
+    return r ?? const {'status': 'error'};
+  });
 
   Future<Map<String, dynamic>> telegramDeleteBackup() =>
       _guardSystemUi(() async {
@@ -1088,16 +1118,14 @@ class VaultChannel {
         return r ?? const {'status': 'error'};
       });
 
-  Future<Map<String, dynamic>> telegramRestore(
-    String phrase,
-    String newPin,
-  ) => _guardSystemUi(() async {
-    final r = await _channel.invokeMapMethod<String, dynamic>(
-      'telegramRestore',
-      {'phrase': phrase, 'newPin': newPin},
-    );
-    return r ?? const {'status': 'error'};
-  });
+  Future<Map<String, dynamic>> telegramRestore(String phrase, String newPin) =>
+      _guardSystemUi(() async {
+        final r = await _channel.invokeMapMethod<String, dynamic>(
+          'telegramRestore',
+          {'phrase': phrase, 'newPin': newPin},
+        );
+        return r ?? const {'status': 'error'};
+      });
 
   // ---- app disguise + intruder selfie (real vault only) ------------------
   // The native side refuses these in a decoy session; the UI also
@@ -1231,6 +1259,130 @@ String formatDuration(int durationMs) {
   final mm = h > 0 ? m.toString().padLeft(2, '0') : '$m';
   final ss = sec.toString().padLeft(2, '0');
   return h > 0 ? '$h:$mm:$ss' : '$mm:$ss';
+}
+
+// ---------------------------------------------------------------------------
+// Connected-account labels (v0.6.1). Settings must say plainly WHICH
+// account is connected — Telegram photo/name/@username/phone, Drive
+// email — or exactly which login step is still unfinished. Entering
+// api_id/api_hash alone is NOT connected, and the UI now says so.
+// ---------------------------------------------------------------------------
+
+/// Headline for the Telegram backup tile.
+String telegramAccountHeadline({
+  required bool configured,
+  required bool connected,
+  String? name,
+}) {
+  if (connected) {
+    final clean = name?.trim();
+    return (clean == null || clean.isEmpty)
+        ? 'Telegram connected'
+        : 'Connected as $clean';
+  }
+  if (configured) return 'Not connected — login not finished';
+  return 'Not connected';
+}
+
+/// "@username • +8801..." detail line, or null when neither is known.
+String? telegramAccountDetails({String? username, String? phone}) {
+  final parts = <String>[];
+  final user = username?.trim().replaceFirst(RegExp(r'^@'), '');
+  if (user != null && user.isNotEmpty) parts.add('@$user');
+  final number = phone?.trim();
+  if (number != null && number.isNotEmpty) {
+    parts.add(number.startsWith('+') ? number : '+$number');
+  }
+  return parts.isEmpty ? null : parts.join(' • ');
+}
+
+/// True when TDLib is waiting for a login step from the user.
+bool telegramStageNeedsLogin(String? stage) =>
+    stage == 'waitPhone' || stage == 'waitCode' || stage == 'waitPassword';
+
+/// Plain-English live connection state for the Telegram section,
+/// from the native auth stage. [stage] null means still checking.
+String telegramStageMessage(String? stage, {String? error, String? name}) {
+  return switch (stage) {
+    null || 'starting' || 'closed' => 'Checking Telegram connection…',
+    'ready' =>
+      (name == null || name.trim().isEmpty)
+          ? 'Connection checked — Telegram is logged in.'
+          : 'Connection checked — logged in as ${name.trim()}.',
+    'waitPhone' =>
+      'Login not finished: your api_id/api_hash are saved, but you '
+          'still need to log in with your phone number.',
+    'waitCode' =>
+      'Login not finished: Telegram is waiting for the login code '
+          'it sent you.',
+    'waitPassword' =>
+      'Login not finished: Telegram is waiting for your '
+          'two-step verification (2FA) password.',
+    'notConfigured' =>
+      'Not connected: no api_id/api_hash saved yet. Tap Connect '
+          'Telegram to set it up.',
+    'error' =>
+      (error == null || error.trim().isEmpty)
+          ? 'Could not connect to Telegram. Check your '
+                'api_id/api_hash and internet, then try again.'
+          : 'Could not connect to Telegram: ${error.trim()}',
+    _ => 'Checking Telegram connection…',
+  };
+}
+
+/// Headline for the Google Drive backup tile.
+String driveAccountHeadline({required bool connected, String? email}) {
+  if (!connected) return 'Not connected';
+  final clean = email?.trim();
+  return (clean == null || clean.isEmpty)
+      ? 'Google Drive connected'
+      : 'Connected as $clean';
+}
+
+/// Avatar fallback letter when an account has no profile photo.
+String accountInitial(String? name, String? username) {
+  for (final source in [name, username]) {
+    final clean = source?.trim().replaceFirst(RegExp(r'^@'), '');
+    if (clean != null && clean.isNotEmpty) {
+      return String.fromCharCode(clean.runes.first).toUpperCase();
+    }
+  }
+  return '?';
+}
+
+/// Round Telegram profile photo (app-private cache file), falling
+/// back to the account's first letter when there is no photo.
+class TelegramAccountAvatar extends StatelessWidget {
+  final String? photoPath;
+  final String? name;
+  final String? username;
+  const TelegramAccountAvatar({
+    super.key,
+    this.photoPath,
+    this.name,
+    this.username,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final path = photoPath;
+    final hasPhoto = path != null && path.isNotEmpty && File(path).existsSync();
+    return CircleAvatar(
+      radius: 24,
+      backgroundColor: _kSurface2,
+      foregroundImage: hasPhoto ? FileImage(File(path)) : null,
+      child: hasPhoto
+          ? null
+          : Text(
+              accountInitial(name, username),
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+                color: _kAccent,
+              ),
+            ),
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2143,12 +2295,12 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
         if (entered == null || entered.isEmpty || !mounted) return;
         clientId = entered;
       }
-      final connectStatus = await _vault.driveConnect(clientId: clientId);
+      final connect = await _vault.driveConnect(clientId: clientId);
       if (!mounted) return;
-      if (connectStatus != 'ok') {
+      if (connect.status != 'ok') {
         showSnack(
           context,
-          connectStatus == 'notConfigured'
+          connect.status == 'notConfigured'
               ? 'Google Drive is not set up yet. Follow the setup guide first.'
               : 'Could not connect Google Drive. Try again.',
           duration: const Duration(seconds: 6),
@@ -2203,9 +2355,13 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
   /// First-run restore from Telegram: own api_id/api_hash, phone,
   /// code, 2FA if set, then recovery key + new PIN, then download.
   Future<void> _restoreFromTelegramFirstRun() async {
-    Future<String?> ask(String title, String body, String label,
-        {bool obscure = false,
-        TextInputType keyboard = TextInputType.text}) {
+    Future<String?> ask(
+      String title,
+      String body,
+      String label, {
+      bool obscure = false,
+      TextInputType keyboard = TextInputType.text,
+    }) {
       final controller = TextEditingController();
       return showDialog<String>(
         context: context,
@@ -2235,8 +2391,7 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: () =>
-                  Navigator.pop(context, controller.text.trim()),
+              onPressed: () => Navigator.pop(context, controller.text.trim()),
               child: const Text('Continue'),
             ),
           ],
@@ -2299,8 +2454,7 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       } else {
         showSnack(
           context,
-          (r['error'] as String?) ??
-              'Could not connect Telegram. Try again.',
+          (r['error'] as String?) ?? 'Could not connect Telegram. Try again.',
           duration: const Duration(seconds: 6),
         );
         return;
@@ -2344,8 +2498,7 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       await _enterHome();
     } else {
       showSnack(context, switch (result['status']) {
-        'noBackup' =>
-          'No Aaral backup was found in this Telegram account.',
+        'noBackup' => 'No Aaral backup was found in this Telegram account.',
         'wrongPhrase' =>
           'That recovery key does not open this backup. Nothing changed.',
         'corrupt' =>
@@ -4252,6 +4405,120 @@ class _AlbumsTab extends StatelessWidget {
 
 // ---- Settings tab ---------------------------------------------------------------
 
+/// Live Telegram connection check shown inside the Telegram backup
+/// section (only when api_id/api_hash are saved). Settings opening
+/// asks TDLib for the real auth stage, so the user can see whether
+/// they are actually logged in, waiting for a code, or stuck —
+/// instead of guessing from a bare "Connect Telegram" tile. When
+/// the live state differs from the saved settings (login finished
+/// elsewhere, session revoked, account name learned), settings are
+/// reloaded once so the account tile above catches up.
+class _TelegramStatusRow extends StatefulWidget {
+  final VaultChannel vault;
+  final bool configured;
+  final bool connected;
+  final String? accountName;
+  final VoidCallback onContinueLogin;
+  final Future<void> Function() onSettingsChanged;
+  const _TelegramStatusRow({
+    super.key,
+    required this.vault,
+    required this.configured,
+    required this.connected,
+    required this.accountName,
+    required this.onContinueLogin,
+    required this.onSettingsChanged,
+  });
+
+  @override
+  State<_TelegramStatusRow> createState() => _TelegramStatusRowState();
+}
+
+class _TelegramStatusRowState extends State<_TelegramStatusRow> {
+  String? _stage; // null = still checking
+  String? _error;
+  String? _name;
+
+  @override
+  void initState() {
+    super.initState();
+    _check();
+  }
+
+  Future<void> _check() async {
+    Map<String, dynamic> r;
+    try {
+      r = await widget.vault.telegramStatus();
+    } catch (_) {
+      r = const {'status': 'error', 'stage': 'error'};
+    }
+    if (!mounted) return;
+    final stage =
+        (r['stage'] as String?) ??
+        (r['status'] == 'ok' ? 'ready' : r['status'] as String?);
+    setState(() {
+      _stage = stage;
+      _error = r['error'] as String?;
+      _name = r['accountName'] as String?;
+    });
+    // Reload settings once if reality moved on (connected flag or
+    // account identity), so the tile shows the true account. The
+    // parent keys this row by those values, so after the reload it
+    // re-checks once and then matches — no loop.
+    final liveConnected = r['connected'] as bool?;
+    final liveConfigured = r['configured'] as bool?;
+    if ((liveConnected != null && liveConnected != widget.connected) ||
+        (liveConfigured != null && liveConfigured != widget.configured) ||
+        (_name != null && _name != widget.accountName)) {
+      await widget.onSettingsChanged();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stage = _stage;
+    final needsLogin = telegramStageNeedsLogin(stage);
+    final isError = stage == 'error';
+    final ready = stage == 'ready';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: stage == null
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    ready
+                        ? Icons.check_circle_rounded
+                        : Icons.info_outline_rounded,
+                    size: 18,
+                    color: ready ? _kAccent : _kDanger,
+                  ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              telegramStageMessage(stage, error: _error, name: _name),
+              style: const TextStyle(color: _kMuted, height: 1.35),
+            ),
+          ),
+          if (needsLogin || isError)
+            TextButton(
+              onPressed: widget.onContinueLogin,
+              child: Text(needsLogin ? 'Continue login' : 'Try again'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _SettingsTab extends StatelessWidget {
   final VaultChannel vault;
   final VaultSettings settings;
@@ -4533,16 +4800,21 @@ class _SettingsTab extends StatelessWidget {
       if (entered == null || entered.isEmpty || !context.mounted) return;
       clientId = entered;
     }
-    final status = await vault.driveConnect(clientId: clientId);
+    final connect = await vault.driveConnect(clientId: clientId);
     await onSettingsChanged();
     if (!context.mounted) return;
     showSnack(
       context,
-      status == 'ok'
-          ? 'Google Drive connected. Your encrypted backup will '
-                'sync automatically after you lock, unlock or '
-                'delete files.'
-          : _driveStatusMessage(status),
+      connect.status == 'ok'
+          ? (connect.email == null
+                ? 'Google Drive connected. Your encrypted backup '
+                      'will sync automatically after you lock, '
+                      'unlock or delete files.'
+                : 'Google Drive connected as ${connect.email}. '
+                      'Your encrypted backup will sync '
+                      'automatically after you lock, unlock or '
+                      'delete files.')
+          : _driveStatusMessage(connect.status),
       duration: const Duration(seconds: 7),
     );
   }
@@ -4730,8 +5002,7 @@ class _SettingsTab extends StatelessWidget {
       'noRecovery' =>
         'Set up your recovery key first — the Telegram backup can '
             'only be opened with it.',
-      'noBackup' =>
-        'No Aaral backup was found in your Telegram account.',
+      'noBackup' => 'No Aaral backup was found in your Telegram account.',
       'locked' => 'Unlock the vault first, then try again.',
       'wrongPhrase' =>
         'That recovery key does not open this backup. Nothing changed.',
@@ -4782,8 +5053,7 @@ class _SettingsTab extends StatelessWidget {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () =>
-                Navigator.pop(context, controller.text.trim()),
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
             child: const Text('Continue'),
           ),
         ],
@@ -4834,11 +5104,20 @@ class _SettingsTab extends StatelessWidget {
       if (status == 'ok') {
         await onSettingsChanged();
         if (context.mounted) {
+          final details = telegramAccountDetails(
+            username: r['accountUsername'] as String?,
+            phone: r['accountPhone'] as String?,
+          );
+          final name = (r['accountName'] as String?)?.trim();
+          final who = (name == null || name.isEmpty)
+              ? 'Telegram connected.'
+              : 'Connected as $name'
+                    '${details == null ? '' : ' ($details)'}.';
           showSnack(
             context,
-            'Telegram connected. Your encrypted backup will sync '
-            'to your private Aaral Backup channel.',
-            duration: const Duration(seconds: 6),
+            '$who Your encrypted backup will sync to your '
+            'private Aaral Backup channel.',
+            duration: const Duration(seconds: 7),
           );
         }
         return;
@@ -4854,7 +5133,10 @@ class _SettingsTab extends StatelessWidget {
           hint: '+8801XXXXXXXXX',
           keyboard: TextInputType.phone,
         );
-        if (phone == null || phone.isEmpty || !context.mounted) return;
+        if (phone == null || phone.isEmpty || !context.mounted) {
+          await onSettingsChanged();
+          return;
+        }
         r = await vault.telegramSubmitPhone(phone);
       } else if (status == 'waitCode') {
         final code = await _telegramTextDialog(
@@ -4864,7 +5146,10 @@ class _SettingsTab extends StatelessWidget {
           label: 'Login code',
           keyboard: TextInputType.number,
         );
-        if (code == null || code.isEmpty || !context.mounted) return;
+        if (code == null || code.isEmpty || !context.mounted) {
+          await onSettingsChanged();
+          return;
+        }
         r = await vault.telegramSubmitCode(code);
       } else if (status == 'waitPassword') {
         final password = await _telegramTextDialog(
@@ -4877,10 +5162,12 @@ class _SettingsTab extends StatelessWidget {
           obscure: true,
         );
         if (password == null || password.isEmpty || !context.mounted) {
+          await onSettingsChanged();
           return;
         }
         r = await vault.telegramSubmitPassword(password);
       } else {
+        await onSettingsChanged();
         if (context.mounted) {
           showSnack(
             context,
@@ -5038,15 +5325,23 @@ class _SettingsTab extends StatelessWidget {
   }
 
   Future<void> _telegramDisconnectFlow(BuildContext context) async {
+    final wasConnected = settings.telegramConnected;
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Disconnect Telegram?'),
-        content: const Text(
-          'Aaral will log out of Telegram and automatic backup '
-          'will stop. The encrypted backup already in your '
-          'Aaral Backup channel stays there until you delete it '
-          'with "Delete cloud backup" or from Telegram itself.',
+        title: Text(
+          wasConnected ? 'Disconnect Telegram?' : 'Remove api_id/api_hash?',
+        ),
+        content: Text(
+          wasConnected
+              ? 'Aaral will log out of Telegram and automatic '
+                    'backup will stop. The encrypted backup already '
+                    'in your Aaral Backup channel stays there until '
+                    'you delete it with "Delete cloud backup" or '
+                    'from Telegram itself.'
+              : 'Telegram login was not finished, so nothing is '
+                    'connected. Removing the saved api_id/api_hash '
+                    'lets you start again from the beginning.',
         ),
         actions: [
           TextButton(
@@ -5055,7 +5350,7 @@ class _SettingsTab extends StatelessWidget {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Disconnect'),
+            child: Text(wasConnected ? 'Disconnect' : 'Remove'),
           ),
         ],
       ),
@@ -5063,7 +5358,14 @@ class _SettingsTab extends StatelessWidget {
     if (yes != true || !context.mounted) return;
     await vault.telegramDisconnect();
     await onSettingsChanged();
-    if (context.mounted) showSnack(context, 'Telegram disconnected.');
+    if (context.mounted) {
+      showSnack(
+        context,
+        wasConnected
+            ? 'Telegram disconnected.'
+            : 'Telegram api_id/api_hash removed.',
+      );
+    }
   }
 
   Future<void> _recoveryKeyFlow(BuildContext context) async {
@@ -5585,24 +5887,33 @@ class _SettingsTab extends StatelessWidget {
                   color: settings.driveConnected ? _kAccent : null,
                 ),
                 title: Text(
-                  settings.driveConnected
-                      ? 'Google Drive connected'
-                      : 'Connect Google Drive',
+                  driveAccountHeadline(
+                    connected: settings.driveConnected,
+                    email: settings.driveEmail,
+                  ),
                 ),
                 subtitle: Text(
                   settings.driveConnected
-                      ? settings.driveLastBackupMs > 0
-                            ? 'Encrypted backup syncs automatically. '
-                                  'Last backup: '
-                                  '${formatDate(settings.driveLastBackupMs)}.'
-                            : 'Encrypted backup will sync automatically '
-                                  'after you lock, unlock or delete files.'
-                      : 'Keep an encrypted backup in your own Drive. '
+                      ? (settings.driveEmail == null
+                                ? 'Tap here to show which Google '
+                                      'account is connected. '
+                                : '') +
+                            (settings.driveLastBackupMs > 0
+                                ? 'Encrypted backup syncs '
+                                      'automatically. Last backup: '
+                                      '${formatDate(settings.driveLastBackupMs)}.'
+                                : 'Encrypted backup will sync '
+                                      'automatically after you lock, '
+                                      'unlock or delete files.')
+                      : 'Tap to connect Google Drive. Keep an '
+                            'encrypted backup in your own Drive. '
                             'Only your recovery key can open it — '
                             'Google cannot read it.',
                 ),
                 trailing: const Icon(Icons.chevron_right, color: _kMuted),
-                onTap: settings.driveConnected
+                // Connected but email not learned yet (connected
+                // before v0.6.1): tapping re-checks the account.
+                onTap: settings.driveConnected && settings.driveEmail != null
                     ? null
                     : () => _driveConnectFlow(context),
               ),
@@ -5654,39 +5965,103 @@ class _SettingsTab extends StatelessWidget {
             title: 'Telegram backup',
             children: [
               ListTile(
-                leading: Icon(
-                  settings.telegramConnected
-                      ? Icons.send_rounded
-                      : Icons.send_outlined,
-                  color: settings.telegramConnected ? _kAccent : null,
-                ),
+                leading: settings.telegramConnected
+                    ? TelegramAccountAvatar(
+                        photoPath: settings.telegramAccountPhotoPath,
+                        name: settings.telegramAccountName,
+                        username: settings.telegramAccountUsername,
+                      )
+                    : Icon(
+                        settings.telegramConfigured
+                            ? Icons.send_rounded
+                            : Icons.send_outlined,
+                        color: settings.telegramConfigured ? _kDanger : null,
+                      ),
                 title: Text(
-                  settings.telegramConnected
-                      ? 'Telegram connected'
-                      : 'Connect Telegram',
+                  telegramAccountHeadline(
+                    configured: settings.telegramConfigured,
+                    connected: settings.telegramConnected,
+                    name: settings.telegramAccountName,
+                  ),
                 ),
                 subtitle: Text(
                   settings.telegramConnected
-                      ? settings.telegramLastBackupMs > 0
-                            ? 'Encrypted backup syncs automatically '
-                                  'to your private Aaral Backup channel. '
-                                  'Last backup: '
-                                  '${formatDate(settings.telegramLastBackupMs)}.'
-                            : 'Encrypted backup will sync automatically '
-                                  'to your private Aaral Backup channel '
-                                  'after you lock, unlock or delete files.'
-                      : 'Keep an encrypted backup in your own Telegram '
-                            'account instead of, or as well as, Google '
-                            'Drive. Telegram cannot read it — only your '
-                            'recovery key can open it. But if you lose '
-                            'the Telegram account, this backup is lost '
-                            'with it.',
+                      ? [
+                          telegramAccountDetails(
+                            username: settings.telegramAccountUsername,
+                            phone: settings.telegramAccountPhone,
+                          ),
+                          settings.telegramLastBackupMs > 0
+                              ? 'Encrypted backup syncs '
+                                    'automatically to your '
+                                    'private Aaral Backup '
+                                    'channel. Last backup: '
+                                    '${formatDate(settings.telegramLastBackupMs)}.'
+                              : 'Encrypted backup will sync '
+                                    'automatically to your '
+                                    'private Aaral Backup '
+                                    'channel after you lock, '
+                                    'unlock or delete files.',
+                        ].whereType<String>().join('\n')
+                      : settings.telegramConfigured
+                      ? 'Your api_id/api_hash are saved, but '
+                            'Telegram login is not finished yet — '
+                            'no account is connected. Tap Continue '
+                            'login below to finish.'
+                      : 'Tap to connect Telegram. Keep an '
+                            'encrypted backup in your own Telegram '
+                            'account instead of, or as well as, '
+                            'Google Drive. Telegram cannot read '
+                            'it — only your recovery key can open '
+                            'it. But if you lose the Telegram '
+                            'account, this backup is lost with it.',
                 ),
                 trailing: const Icon(Icons.chevron_right, color: _kMuted),
                 onTap: settings.telegramConnected
                     ? null
                     : () => _telegramConnectFlow(context),
               ),
+              if (settings.telegramConfigured)
+                _TelegramStatusRow(
+                  // Re-check when the saved state changes (login
+                  // finished, account learned, disconnected).
+                  key: ValueKey(
+                    'tg-${settings.telegramConfigured}-'
+                    '${settings.telegramConnected}-'
+                    '${settings.telegramAccountName}',
+                  ),
+                  vault: vault,
+                  configured: settings.telegramConfigured,
+                  connected: settings.telegramConnected,
+                  accountName: settings.telegramAccountName,
+                  onContinueLogin: () => _telegramConnectFlow(context),
+                  onSettingsChanged: onSettingsChanged,
+                ),
+              if (settings.telegramConfigured &&
+                  !settings.telegramConnected) ...[
+                const Divider(height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  leading: const Icon(Icons.login_rounded, color: _kAccent),
+                  title: const Text('Continue login'),
+                  subtitle: const Text(
+                    'Finish logging in with your phone number, '
+                    'the code Telegram sends, and your 2FA '
+                    'password if you have one',
+                  ),
+                  trailing: const Icon(Icons.chevron_right, color: _kMuted),
+                  onTap: () => _telegramConnectFlow(context),
+                ),
+                const Divider(height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  leading: const Icon(Icons.link_off_rounded),
+                  title: const Text('Remove api_id/api_hash'),
+                  subtitle: const Text(
+                    'Forget the saved credentials and start over',
+                  ),
+                  trailing: const Icon(Icons.chevron_right, color: _kMuted),
+                  onTap: () => _telegramDisconnectFlow(context),
+                ),
+              ],
               if (settings.telegramConnected) ...[
                 const Divider(height: 1, indent: 16, endIndent: 16),
                 ListTile(

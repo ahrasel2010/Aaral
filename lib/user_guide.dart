@@ -276,7 +276,15 @@ const guideChaptersEn = <GuideChapter>[
         'backup is lost with it, so keep the recovery key and, '
         'ideally, a second copy somewhere else. Back up now, '
         'Restore from Telegram, Delete cloud backup and Disconnect '
-        'are in Settings, just like Drive.',
+        'are in Settings, just like Drive.\n'
+        '6. Which account is connected? Settings always shows it: '
+        'for Telegram your profile photo, name, @username and '
+        'phone number ("Connected as ..."), and for Google Drive '
+        'the account email. Entering api_id/api_hash alone does '
+        'not connect anything — if login is not finished, '
+        'Settings says "Not connected — login not finished", '
+        'shows which step is waiting (phone number, login code '
+        'or 2FA password), and offers a Continue login button.',
   ),
   GuideChapter(
     'Folder access & auto-delete',
@@ -490,7 +498,15 @@ const guideChaptersBn = <GuideChapter>[
         'যাবে, তাই recovery key যত্নে রাখুন এবং সম্ভব হলে আরেকটি '
         'কপি অন্য জায়গায়ও রাখুন। Back up now, Restore from '
         'Telegram, Delete cloud backup ও Disconnect Settings-এই '
-        'আছে, Drive-এর মতোই।',
+        'আছে, Drive-এর মতোই।\n'
+        '৬. কোন অ্যাকাউন্ট connect আছে? Settings-এ সবসময় দেখা '
+        'যাবে: Telegram-এর ক্ষেত্রে আপনার প্রোফাইল ছবি, নাম, '
+        '@username ও ফোন নম্বর ("Connected as ..."), আর Google '
+        'Drive-এর ক্ষেত্রে অ্যাকাউন্টের ইমেইল। শুধু api_id/api_hash '
+        'বসালেই connect হয় না — লগইন শেষ না হলে Settings-এ '
+        '"Not connected — login not finished" লেখা থাকবে, কোন '
+        'ধাপ বাকি (ফোন নম্বর, লগইন কোড নাকি 2FA পাসওয়ার্ড) '
+        'তা দেখাবে, আর Continue login বোতাম থাকবে।',
   ),
   GuideChapter(
     'Folder access ও Auto-delete',

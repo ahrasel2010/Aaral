@@ -12,12 +12,19 @@ colour, no text, readable at small sizes; used for the adaptive
 launcher icon (with monochrome themed-icon support), legacy mipmaps,
 and the in-app logo mark.
 
-**Status: v0.6.0 test build (phase 6: Telegram backup).** This is an early, unaudited build for
+**Status: v0.6.1 test build (phase 6: Telegram backup).** This is an early, unaudited build for
 testing. Do not store your only copy of critical documents (NID,
 passport, etc.) in it yet. See "Limitations" below.
 
-**v0.6.0:** optional Telegram backup beside Google Drive (below) —
-use either medium, or both. **v0.5.1:** the photo viewer now swipes left/right through the photos
+**v0.6.1:** Settings now shows exactly which account is connected —
+Telegram profile photo, name, @username and phone number
+("Connected as ..."), the Google Drive account email — and, when
+api_id/api_hash were entered but login was never finished, says
+"Not connected — login not finished", names the waiting step
+(phone number / login code / 2FA password) and offers **Continue
+login** (plus removing the saved credentials). Opening Settings
+re-checks the live Telegram auth stage. **v0.6.0:** optional Telegram
+backup beside Google Drive (below) — use either medium, or both. **v0.5.1:** the photo viewer now swipes left/right through the photos
 of the tab/album it was opened from (grid order, with a counter);
 pinch or double-tap zooms, and while zoomed drags pan the photo
 instead of changing page. The PDF viewer got the same zoom/pan fix.
@@ -140,7 +147,12 @@ same guarantees as file restore), **Delete cloud backup** (purge)
 and **Disconnect**. Restore from Drive is also offered on the setup
 screen of a fresh install. The decoy vault never syncs and Drive
 settings are hidden inside it. Access tokens are obtained per
-operation via Google Identity and never stored.
+operation via Google Identity and never stored. Since v0.6.1 the
+connected account's email (Drive `about` endpoint, same
+`drive.appdata` scope, display-only) is remembered and shown in
+Settings as "Connected as <email>"; it is forgotten on disconnect.
+An account connected before v0.6.1 shows its email after the next
+connect or backup.
 
 One-time setup by the developer is required: a Google Cloud project
 with the Drive API enabled, an OAuth consent screen, and an Android
@@ -185,6 +197,20 @@ channel) and **Disconnect** (logs out and wipes the session and
 stored credentials). Restore from Telegram is also offered on the
 setup screen of a fresh install. The decoy vault never syncs and
 Telegram settings are hidden inside it.
+
+Since v0.6.1 Settings shows which Telegram account is connected:
+TDLib `GetMe` provides the name, @username and phone number, and
+the small profile photo is downloaded into the app-private cache
+(`cacheDir/telegram-profile/`, round avatar in Settings; first
+letter when the account has no photo). The identity is stored
+encrypted with the same Keystore key as the credentials, refreshed
+whenever Settings checks the live auth stage, and wiped — photo
+included — on disconnect or when TDLib reports the session needs
+login again. Entering api_id/api_hash alone no longer looks like
+success: until login finishes, Settings says "Not connected —
+login not finished", shows the waiting step, and offers **Continue
+login** / **Remove api_id/api_hash**. A failed start (e.g. rejected
+credentials) is also retryable instead of repeating a stale error.
 
 TDLib is built from source at the pinned tdlib/td commit
 `ba53e6aefe05047ca11c476bfad519c5d580e7d5` (TDLib 1.8.72, same pin
@@ -396,7 +422,7 @@ encrypted intruder store (roundtrip, no plaintext on disk, deletion,
 50-photo pruning, path-traversal and corrupt/foreign-entry
 handling), and wrong-PIN failure counting through VaultManager.
 
-## Limitations of v0.6.0 (read before trusting it)
+## Limitations of v0.6.1 (read before trusting it)
 
 - **Recovery key = master key.** Anyone who has your 24 words can open
   the vault and any backup. Keep them written down offline, never in the
@@ -502,7 +528,7 @@ toolchain was assembled manually under `~/workspace/tools/`:
   retries while pre-fetching any missing Maven artifacts.
 - For the same socket reason, the crypto unit tests were compiled with
   the Kotlin compiler embeddable jar and run directly with JUnitCore
-  (75 tests, all passing; `flutter test` runs the widget tests) instead of the Gradle test worker. On a normal
+  (91 tests, all passing; `flutter test` runs the 21 Dart/widget tests) instead of the Gradle test worker. On a normal
   machine `./gradlew :app:testDebugUnitTest` runs the same tests.
 - The resulting debug APK is ~151 MB because it is a universal debug
   build (all ABIs + JIT kernel blob). Release/split builds will be far

@@ -34,4 +34,26 @@ object DriveConfig {
 
     fun isConfigured(storedClientId: String?): Boolean =
         CLIENT_ID.isNotBlank() || !storedClientId.isNullOrBlank()
+
+    /**
+     * Extracts the connected account's email from a Drive
+     * `about?fields=user(emailAddress,displayName)` response, so
+     * Settings can show WHICH Google account is connected (v0.6.1).
+     * Pure string parsing (no org.json) so it is unit-testable on
+     * the JVM; returns null for anything that is not a plausible
+     * email address. The email is display-only — the scope stays
+     * drive.appdata and no extra Google scope is requested.
+     */
+    fun parseAccountEmail(aboutJson: String?): String? {
+        if (aboutJson.isNullOrBlank()) return null
+        val match = Regex(
+            """"emailAddress"\s*:\s*"([^"\\]+)"""").find(aboutJson)
+            ?: return null
+        val email = match.groupValues[1].trim()
+        val parts = email.split("@")
+        if (parts.size != 2 || parts.any { it.isEmpty() } ||
+            email.any { it.isWhitespace() } ||
+            !parts[1].contains(".")) return null
+        return email
+    }
 }

@@ -1,5 +1,6 @@
 package app.aaral.vault
 
+import app.aaral.vault.drive.DriveConfig
 import app.aaral.vault.telegram.TelegramBackupLogic
 import app.aaral.vault.telegram.TelegramBackupLogic.Caption
 import app.aaral.vault.telegram.TelegramBackupLogic.FoundPart
@@ -137,6 +138,87 @@ class Phase6Test {
             "12345678", "short"))
         assertFalse(TelegramBackupLogic.validCredentials(
             "-5", "0123456789abcdef0123456789abcdef"))
+    }
+
+    // ---- connected-account identity (v0.6.1) ------------------------------
+
+    @Test
+    fun displayNameJoinsAndTrims() {
+        assertEquals("AH Rasel",
+            TelegramBackupLogic.displayName("AH", "Rasel"))
+        assertEquals("AH Rasel",
+            TelegramBackupLogic.displayName("  AH ", " Rasel  "))
+        assertEquals("Rasel",
+            TelegramBackupLogic.displayName("", "Rasel"))
+        assertEquals("AH", TelegramBackupLogic.displayName("AH", null))
+        assertNull(TelegramBackupLogic.displayName("", "  "))
+        assertNull(TelegramBackupLogic.displayName(null, null))
+    }
+
+    @Test
+    fun usernameNormalization() {
+        assertEquals("ahrasel", TelegramBackupLogic.normalizeUsername(
+            arrayOf("ahrasel")))
+        assertEquals("ahrasel", TelegramBackupLogic.normalizeUsername(
+            arrayOf("", " @ahrasel ")))
+        assertNull(TelegramBackupLogic.normalizeUsername(emptyArray()))
+        assertNull(TelegramBackupLogic.normalizeUsername(null))
+        assertEquals("@ahrasel",
+            TelegramBackupLogic.formatUsername("ahrasel"))
+        assertEquals("@ahrasel",
+            TelegramBackupLogic.formatUsername("@ahrasel"))
+        assertNull(TelegramBackupLogic.formatUsername(""))
+        assertNull(TelegramBackupLogic.formatUsername(null))
+    }
+
+    @Test
+    fun phoneFormatting() {
+        // TDLib returns digits without the leading +.
+        assertEquals("+8801712345678",
+            TelegramBackupLogic.formatPhone("8801712345678"))
+        assertEquals("+8801712345678",
+            TelegramBackupLogic.formatPhone("+8801712345678"))
+        assertNull(TelegramBackupLogic.formatPhone(""))
+        assertNull(TelegramBackupLogic.formatPhone(null))
+        assertNull(TelegramBackupLogic.formatPhone("abc"))
+    }
+
+    @Test
+    fun accountInitialAndSummary() {
+        assertEquals("A",
+            TelegramBackupLogic.accountInitial("AH Rasel", "ahrasel"))
+        assertEquals("R",
+            TelegramBackupLogic.accountInitial("rasel", null))
+        assertEquals("A",
+            TelegramBackupLogic.accountInitial(null, "@ahrasel"))
+        assertEquals("?",
+            TelegramBackupLogic.accountInitial(null, null))
+        assertEquals("AH Rasel (@ahrasel, +8801712345678)",
+            TelegramBackupLogic.profileSummary(
+                "AH Rasel", "ahrasel", "8801712345678"))
+        assertEquals("AH Rasel",
+            TelegramBackupLogic.profileSummary("AH Rasel", null, null))
+        assertEquals("@ahrasel",
+            TelegramBackupLogic.profileSummary(null, "ahrasel", null))
+        assertNull(TelegramBackupLogic.profileSummary(null, null, null))
+    }
+
+    @Test
+    fun driveAccountEmailParsing() {
+        assertEquals("rasel@example.com", DriveConfig.parseAccountEmail(
+            "{\"user\":{\"displayName\":\"AH Rasel\"," +
+                "\"emailAddress\":\"rasel@example.com\"}}"))
+        assertEquals("a.b+c@sub.example.co", DriveConfig.parseAccountEmail(
+            "{ \"emailAddress\" : \"a.b+c@sub.example.co\" }"))
+        assertNull(DriveConfig.parseAccountEmail(null))
+        assertNull(DriveConfig.parseAccountEmail(""))
+        assertNull(DriveConfig.parseAccountEmail("{\"user\":{}}"))
+        assertNull(DriveConfig.parseAccountEmail(
+            "{\"emailAddress\":\"not-an-email\"}"))
+        assertNull(DriveConfig.parseAccountEmail(
+            "{\"emailAddress\":\"a b@example.com\"}"))
+        assertNull(DriveConfig.parseAccountEmail(
+            "{\"emailAddress\":\"a@localhost\"}"))
     }
 
     @Test

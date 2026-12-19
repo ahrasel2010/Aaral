@@ -43,8 +43,30 @@ class TelegramBackup(
         private set
     @Volatile var lastError: String? = null
         private set
-    @Volatile var accountName: String? = null
+
+    /**
+     * Which Telegram account is connected (v0.6.1): display name,
+     * username (no "@"), phone ("+880...") and the app-private
+     * cache file holding the profile photo, when the account has
+     * one. Persisted encrypted (like the credentials) so Settings
+     * can show it instantly and offline; refreshed from TDLib
+     * GetMe whenever the session is ready; wiped on disconnect
+     * and when TDLib reports the session needs login again.
+     */
+    data class AccountProfile(
+        val name: String?,
+        val username: String?,
+        val phone: String?,
+        val photoPath: String?
+    )
+
+    @Volatile var profile: AccountProfile? = null
         private set
+
+    /** Back-compat accessor for the connected account's name. */
+    val accountName: String? get() = profile?.name
+
+    private val profileLock = Any()
 
     private var client: Client? = null
     private var apiId: Int = 0
@@ -58,6 +80,127 @@ class TelegramBackup(
     private val earlyFailed = ConcurrentHashMap<Long, TdApi.Error>()
 
     private val cipher = AndroidKeystoreDeviceCipher("aaral_telegram_key_v1")
+
+    init {
+        profile = loadPersistedProfile()
+    }
+
+    // ---- connected-account profile ------------------------------------------
+
+    /** App-private cache file for the profile photo (never shared). */
+    private fun profilePhotoFile(): File =
+        File(context.cacheDir, "telegram-profile/profile.jpg")
+
+    private fun loadPersistedProfile(): AccountProfile? {
+        val enc = prefs.getString(PREF_PROFILE_ENC, null) ?: return null
+        return try {
+            val lines = decrypt(enc).split("\n")
+            fun part(i: Int) = lines.getOrNull(i)?.ifEmpty { null }
+            val photo = profilePhotoFile()
+            AccountProfile(
+                name = part(0),
+                username = part(1),
+                phone = part(2),
+                photoPath = if (photo.isFile && photo.length() > 0)
+                    photo.absolutePath else null)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun saveProfile(p: AccountProfile) {
+        profile = p
+        val blob = listOf(p.name, p.username, p.phone)
+            .joinToString("\n") {
+                (it ?: "").replace("\n", " ").trim()
+            }
+        prefs.edit().putString(PREF_PROFILE_ENC, encrypt(blob)).apply()
+    }
+
+    /** Forgets the connected account, including the cached photo. */
+    private fun clearProfile() {
+        synchronized(profileLock) {
+            profile = null
+            prefs.edit().remove(PREF_PROFILE_ENC).apply()
+            File(context.cacheDir, "telegram-profile")
+                .deleteRecursively()
+        }
+    }
+
+    /**
+     * Refreshes [profile] from TDLib GetMe and downloads the small
+     * profile photo into the app-private cache. Blocking; call on a
+     * background thread. Returns the current profile (unchanged
+     * when the session is not ready or GetMe fails — identity is
+     * display-only and must never break backup).
+     */
+    fun refreshProfile(): AccountProfile? {
+        if (stage != STAGE_READY) return profile
+        synchronized(profileLock) {
+            return try {
+                val me = send(TdApi.GetMe())
+                val photoPath = downloadProfilePhoto(me)
+                val fresh = AccountProfile(
+                    name = TelegramBackupLogic.displayName(
+                        me.firstName, me.lastName),
+                    username = TelegramBackupLogic.normalizeUsername(
+                        me.usernames?.activeUsernames),
+                    phone = TelegramBackupLogic.formatPhone(
+                        me.phoneNumber),
+                    photoPath = photoPath)
+                // Disconnected while GetMe was in flight: do not
+                // resurrect the identity disconnect just wiped.
+                if (stage != STAGE_READY) return profile
+                saveProfile(fresh)
+                fresh
+            } catch (e: Exception) {
+                profile
+            }
+        }
+    }
+
+    /**
+     * Downloads the account's small profile photo (big as fallback)
+     * into the app-private cache and returns its path. Null when
+     * the account has no photo (any stale cache is removed then);
+     * a failed download keeps a previously cached photo.
+     */
+    private fun downloadProfilePhoto(me: TdApi.User): String? {
+        val photo = me.profilePhoto?.small ?: me.profilePhoto?.big
+        val dest = profilePhotoFile()
+        if (photo == null) {
+            dest.parentFile?.deleteRecursively()
+            return null
+        }
+        return try {
+            val file = if (photo.local?.isDownloadingCompleted == true &&
+                !photo.local?.path.isNullOrEmpty()) photo
+            else send(TdApi.DownloadFile(photo.id, 1, 0, 0, true),
+                timeoutMs = 60_000)
+            val srcPath = file.local?.path
+            if (srcPath.isNullOrEmpty() ||
+                file.local?.isDownloadingCompleted != true) {
+                return if (dest.isFile) dest.absolutePath else null
+            }
+            val src = File(srcPath)
+            if (!src.isFile || src.length() !in 1..2_000_000L) {
+                return if (dest.isFile) dest.absolutePath else null
+            }
+            dest.parentFile?.mkdirs()
+            val tmp = File(dest.parentFile, "profile.tmp")
+            src.inputStream().use { input ->
+                tmp.outputStream().use { input.copyTo(it) }
+            }
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            dest.absolutePath
+        } catch (e: Exception) {
+            if (dest.isFile && dest.length() > 0) dest.absolutePath
+            else null
+        }
+    }
 
     // ---- credentials / session storage ------------------------------------
 
@@ -126,6 +269,20 @@ class TelegramBackup(
     @Synchronized
     fun ensureStarted(timeoutMs: Long = 30_000): String {
         if (!hasCredentials()) return STAGE_NOT_CONFIGURED
+        if (client != null && stage == STAGE_ERROR) {
+            // A previous start failed (e.g. rejected api_id/api_hash).
+            // Close that client so fixing the credentials and tapping
+            // Connect again really retries instead of reporting the
+            // same stale error forever.
+            try { sendAsync(TdApi.Close()) } catch (e: Exception) { }
+            val deadline = System.currentTimeMillis() + 5_000
+            while (stage != STAGE_CLOSED &&
+                System.currentTimeMillis() < deadline) {
+                Thread.sleep(100)
+            }
+            if (stage != STAGE_CLOSED) return stage
+            client = null
+        }
         if (client == null) {
             if (!loadCredentials()) return STAGE_NOT_CONFIGURED
             lastError = null
@@ -165,26 +322,33 @@ class TelegramBackup(
                 when (update.authorizationState) {
                     is TdApi.AuthorizationStateWaitTdlibParameters ->
                         sendParameters()
-                    is TdApi.AuthorizationStateWaitPhoneNumber ->
+                    is TdApi.AuthorizationStateWaitPhoneNumber -> {
                         stage = STAGE_WAIT_PHONE
-                    is TdApi.AuthorizationStateWaitCode ->
+                        // Not logged in (never finished, or the
+                        // session was revoked): Settings must not
+                        // keep claiming "connected", and a stale
+                        // account identity must not linger.
+                        prefs.edit()
+                            .putBoolean(PREF_CONNECTED, false).apply()
+                        clearProfile()
+                    }
+                    is TdApi.AuthorizationStateWaitCode -> {
                         stage = STAGE_WAIT_CODE
-                    is TdApi.AuthorizationStateWaitPassword ->
+                        prefs.edit()
+                            .putBoolean(PREF_CONNECTED, false).apply()
+                    }
+                    is TdApi.AuthorizationStateWaitPassword -> {
                         stage = STAGE_WAIT_PASSWORD
+                        prefs.edit()
+                            .putBoolean(PREF_CONNECTED, false).apply()
+                    }
                     is TdApi.AuthorizationStateReady -> {
                         stage = STAGE_READY
                         prefs.edit().putBoolean(PREF_CONNECTED, true).apply()
                         Thread {
-                            try {
-                                val me = send(TdApi.GetMe())
-                                accountName = listOfNotNull(
-                                    me.firstName, me.lastName)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" ")
-                                    .ifEmpty { null }
-                            } catch (e: Exception) {
-                                // name is cosmetic only
-                            }
+                            // Identity is display-only; failure here
+                            // never affects backup.
+                            refreshProfile()
                         }.start()
                     }
                     is TdApi.AuthorizationStateLoggingOut,
@@ -193,7 +357,6 @@ class TelegramBackup(
                     is TdApi.AuthorizationStateClosed -> {
                         stage = STAGE_CLOSED
                         client = null
-                        accountName = null
                     }
                     else -> stage = STAGE_STARTING
                 }
@@ -318,7 +481,8 @@ class TelegramBackup(
             client = null
         }
         stage = STAGE_CLOSED
-        accountName = null
+        // Identity + cached profile photo go with the session.
+        clearProfile()
         File(context.filesDir, "telegram").deleteRecursively()
     }
 
@@ -602,13 +766,14 @@ class TelegramBackup(
         const val STAGE_CLOSED = "closed"
         const val STAGE_ERROR = "error"
 
-        private const val APP_VERSION = "0.6.0"
+        private const val APP_VERSION = "0.6.1"
         private val AAD = "aaral-telegram".toByteArray(Charsets.UTF_8)
 
         private const val PREF_API_ID_ENC = "telegram_api_id_enc"
         private const val PREF_API_HASH_ENC = "telegram_api_hash_enc"
         private const val PREF_DB_KEY_ENC = "telegram_db_key_enc"
         private const val PREF_CONNECTED = "telegram_connected"
+        private const val PREF_PROFILE_ENC = "telegram_profile_enc"
         private const val PREF_CHAT_ID = "telegram_backup_chat_id"
         private const val PREF_LAST_BACKUP = "telegram_last_backup_ms"
         const val PREF_PENDING = "telegram_backup_pending"
