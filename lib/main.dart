@@ -1040,41 +1040,57 @@ class VaultChannel {
   /// Returns (status, connected account email when known).
   Future<({String status, String? email})> driveConnect({String? clientId}) =>
       _guardSystemUi(() async {
-        final r = await _channel.invokeMapMethod<String, dynamic>(
-          'driveConnect',
-          {'clientId': clientId},
-        );
+        // No short timeout: Google sign-in waits for the user.
+        final r = await _driveCall('driveConnect', {
+          'clientId': clientId,
+        }, const Duration(minutes: 10));
         return (
           status: r?['status'] as String? ?? 'error',
           email: r?['accountEmail'] as String?,
         );
       });
 
+  /// Drive calls never throw either (v0.6.3 audit): every failure
+  /// becomes an 'error' status the flow turns into a message.
+  Future<Map<String, dynamic>?> _driveCall(
+    String method, [
+    Map<String, dynamic>? args,
+    Duration timeout = const Duration(minutes: 5),
+  ]) async {
+    try {
+      return await _channel
+          .invokeMapMethod<String, dynamic>(method, args)
+          .timeout(timeout);
+    } catch (_) {
+      return const {'status': 'error'};
+    }
+  }
+
   Future<String> driveDisconnect() async {
-    final r = await _channel.invokeMapMethod<String, dynamic>(
-      'driveDisconnect',
-    );
+    final r = await _driveCall('driveDisconnect');
     return r?['status'] as String? ?? 'error';
   }
 
   Future<String> driveBackupNow() => _guardSystemUi(() async {
-    final r = await _channel.invokeMapMethod<String, dynamic>('driveBackupNow');
+    final r = await _driveCall(
+      'driveBackupNow',
+      null,
+      const Duration(hours: 2),
+    );
     return r?['status'] as String? ?? 'error';
   });
 
   Future<String> driveDeleteBackup() => _guardSystemUi(() async {
-    final r = await _channel.invokeMapMethod<String, dynamic>(
-      'driveDeleteBackup',
-    );
+    final r = await _driveCall('driveDeleteBackup');
     return r?['status'] as String? ?? 'error';
   });
 
   Future<String> driveRestore(String phrase, String newPin) =>
       _guardSystemUi(() async {
-        final r = await _channel.invokeMapMethod<String, dynamic>(
-          'driveRestore',
-          {'phrase': phrase, 'newPin': newPin},
-        );
+        final r = await _driveCall('driveRestore', {
+          'phrase': phrase,
+          'newPin': newPin,
+        }, const Duration(hours: 2));
         return r?['status'] as String? ?? 'error';
       });
 
@@ -1089,79 +1105,79 @@ class VaultChannel {
   // (or which login step is still waiting). Only the encrypted
   // backup is transferred.
 
-  Future<Map<String, dynamic>> telegramStatus() => _guardSystemUi(() async {
-    final r = await _channel.invokeMapMethod<String, dynamic>('telegramStatus');
-    return r ?? const {'status': 'error'};
+  /// Every Telegram call is time-bounded and never throws: a stuck
+  /// native side must surface as a plain error the UI can show,
+  /// not as a button that silently does nothing (v0.6.3).
+  Future<Map<String, dynamic>> _telegramCall(
+    String method, [
+    Map<String, dynamic>? args,
+    Duration timeout = const Duration(seconds: 60),
+  ]) => _guardSystemUi(() async {
+    try {
+      final r = await _channel
+          .invokeMapMethod<String, dynamic>(method, args)
+          .timeout(timeout);
+      return r ?? const {'status': 'error', 'stage': 'error'};
+    } on TimeoutException {
+      return const {
+        'status': 'error',
+        'stage': 'timeout',
+        'error':
+            'Telegram did not respond in time. Check your internet '
+            'connection and try again.',
+      };
+    } catch (_) {
+      return const {
+        'status': 'error',
+        'stage': 'error',
+        'error': 'Something went wrong with Telegram. Try again.',
+      };
+    }
   });
+
+  Future<Map<String, dynamic>> telegramStatus() =>
+      _telegramCall('telegramStatus', null, const Duration(seconds: 10));
 
   Future<Map<String, dynamic>> telegramConnect({
     String? apiId,
     String? apiHash,
-  }) => _guardSystemUi(() async {
-    final r = await _channel.invokeMapMethod<String, dynamic>(
-      'telegramConnect',
-      {'apiId': apiId, 'apiHash': apiHash},
-    );
-    return r ?? const {'status': 'error'};
-  });
+  }) => _telegramCall('telegramConnect', {
+    'apiId': apiId,
+    'apiHash': apiHash,
+  }, const Duration(seconds: 90));
 
   Future<Map<String, dynamic>> telegramSubmitPhone(String phone) =>
-      _guardSystemUi(() async {
-        final r = await _channel.invokeMapMethod<String, dynamic>(
-          'telegramSubmitPhone',
-          {'phone': phone},
-        );
-        return r ?? const {'status': 'error'};
-      });
+      _telegramCall('telegramSubmitPhone', {
+        'phone': phone,
+      }, const Duration(seconds: 90));
 
-  Future<Map<String, dynamic>> telegramSubmitCode(String code) =>
-      _guardSystemUi(() async {
-        final r = await _channel.invokeMapMethod<String, dynamic>(
-          'telegramSubmitCode',
-          {'code': code},
-        );
-        return r ?? const {'status': 'error'};
-      });
+  Future<Map<String, dynamic>> telegramSubmitCode(String code) => _telegramCall(
+    'telegramSubmitCode',
+    {'code': code},
+    const Duration(seconds: 90),
+  );
 
   Future<Map<String, dynamic>> telegramSubmitPassword(String password) =>
-      _guardSystemUi(() async {
-        final r = await _channel.invokeMapMethod<String, dynamic>(
-          'telegramSubmitPassword',
-          {'password': password},
-        );
-        return r ?? const {'status': 'error'};
-      });
+      _telegramCall('telegramSubmitPassword', {
+        'password': password,
+      }, const Duration(seconds: 90));
 
-  Future<Map<String, dynamic>> telegramDisconnect() async {
-    final r = await _channel.invokeMapMethod<String, dynamic>(
-      'telegramDisconnect',
-    );
-    return r ?? const {'status': 'error'};
-  }
+  Future<Map<String, dynamic>> telegramDisconnect() =>
+      _telegramCall('telegramDisconnect');
 
-  Future<Map<String, dynamic>> telegramBackupNow() => _guardSystemUi(() async {
-    final r = await _channel.invokeMapMethod<String, dynamic>(
-      'telegramBackupNow',
-    );
-    return r ?? const {'status': 'error'};
-  });
+  // Backup/restore can legitimately take a long time on a slow
+  // connection; the flows show progress immediately instead.
+  Future<Map<String, dynamic>> telegramBackupNow() =>
+      _telegramCall('telegramBackupNow', null, const Duration(hours: 2));
 
   Future<Map<String, dynamic>> telegramDeleteBackup() =>
-      _guardSystemUi(() async {
-        final r = await _channel.invokeMapMethod<String, dynamic>(
-          'telegramDeleteBackup',
-        );
-        return r ?? const {'status': 'error'};
-      });
+      _telegramCall('telegramDeleteBackup', null, const Duration(minutes: 5));
 
   Future<Map<String, dynamic>> telegramRestore(String phrase, String newPin) =>
-      _guardSystemUi(() async {
-        final r = await _channel.invokeMapMethod<String, dynamic>(
-          'telegramRestore',
-          {'phrase': phrase, 'newPin': newPin},
-        );
-        return r ?? const {'status': 'error'};
-      });
+      _telegramCall('telegramRestore', {
+        'phrase': phrase,
+        'newPin': newPin,
+      }, const Duration(hours: 2));
 
   // ---- app disguise + intruder selfie (real vault only) ------------------
   // The native side refuses these in a decoy session; the UI also
@@ -1357,12 +1373,15 @@ String telegramStageMessage(String? stage, {String? error, String? name}) {
     'notConfigured' =>
       'Not connected: no api_id/api_hash saved yet. Tap Connect '
           'Telegram to set it up.',
-    'error' =>
+    'error' || 'timeout' =>
       (error == null || error.trim().isEmpty)
           ? 'Could not connect to Telegram. Check your '
-                'api_id/api_hash and internet, then try again.'
+                'api_id/api_hash and internet, then tap Retry or '
+                'Continue login.'
           : 'Could not connect to Telegram: ${error.trim()}',
-    _ => 'Checking Telegram connection…',
+    _ =>
+      'Could not check the Telegram connection. Tap Retry or '
+          'Continue login.',
   };
 }
 
@@ -1898,6 +1917,39 @@ void showSnack(
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(message), duration: duration));
+}
+
+/// Shows a modal progress dialog while [task] runs, so a tap on
+/// Connect / Back up now / Restore / Disconnect is never met with
+/// silence (v0.6.3). Always closes, even on error.
+Future<T> showProgressWhile<T>(
+  BuildContext context,
+  String message,
+  Future<T> Function() task,
+) async {
+  showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => PopScope(
+      canPop: false,
+      child: AlertDialog(
+        content: Row(
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: 18),
+            Expanded(child: Text(message)),
+          ],
+        ),
+      ),
+    ),
+  );
+  try {
+    return await task();
+  } finally {
+    if (context.mounted) {
+      Navigator.of(context, rootNavigator: true).pop();
+    }
+  }
 }
 
 IconData itemTypeIcon(VaultItem item) {
@@ -2453,11 +2505,12 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       return;
     }
     if (choice == 'telegram') {
-      var connected = false;
-      try {
-        final st = await _vault.telegramStatus();
-        connected = st['connected'] == true;
-      } catch (_) {}
+      final st = await showProgressWhile(
+        context,
+        'Checking Telegram...',
+        () => _vault.telegramStatus(),
+      );
+      final connected = st['connected'] == true;
       if (!mounted) return;
       final go = await showTelegramRestoreStepsDialog(
         context,
@@ -2515,6 +2568,7 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
         if (entered == null || entered.isEmpty || !mounted) return;
         clientId = entered;
       }
+      showSnack(context, 'Opening Google sign-in...');
       final connect = await _vault.driveConnect(clientId: clientId);
       if (!mounted) return;
       if (connect.status != 'ok') {
@@ -2555,7 +2609,11 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       ),
     );
     if (pinDone != true || newPin == null || !mounted) return;
-    final status = await _vault.driveRestore(phrase, newPin!);
+    final status = await showProgressWhile(
+      context,
+      'Downloading backup from Google Drive...',
+      () => _vault.driveRestore(phrase, newPin!),
+    );
     if (!mounted) return;
     if (status == 'ok') {
       await _enterHome();
@@ -2619,9 +2677,14 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       );
     }
 
-    var r = await _vault.telegramStatus();
+    final st = await showProgressWhile(
+      context,
+      'Checking Telegram...',
+      () => _vault.telegramStatus(),
+    );
     if (!mounted) return;
-    if (r['configured'] != true) {
+    Map<String, dynamic> r;
+    if (st['configured'] != true) {
       final apiId = await ask(
         'Restore from Telegram',
         'Enter your own api_id from my.telegram.org (API '
@@ -2638,10 +2701,19 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
         obscure: true,
       );
       if (apiHash == null || apiHash.isEmpty || !mounted) return;
-      r = await _vault.telegramConnect(apiId: apiId, apiHash: apiHash);
+      r = await showProgressWhile(
+        context,
+        'Connecting to Telegram...',
+        () => _vault.telegramConnect(apiId: apiId, apiHash: apiHash),
+      );
     } else {
-      r = await _vault.telegramConnect();
+      r = await showProgressWhile(
+        context,
+        'Connecting to Telegram...',
+        () => _vault.telegramConnect(),
+      );
     }
+    if (!mounted) return;
     while (mounted && r['status'] != 'ok') {
       final status = r['status'] as String? ?? 'error';
       if (status == 'waitPhone') {
@@ -2652,7 +2724,11 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
           keyboard: TextInputType.phone,
         );
         if (phone == null || phone.isEmpty || !mounted) return;
-        r = await _vault.telegramSubmitPhone(phone);
+        r = await showProgressWhile(
+          context,
+          'Talking to Telegram...',
+          () => _vault.telegramSubmitPhone(phone),
+        );
       } else if (status == 'waitCode') {
         final code = await ask(
           'Telegram login',
@@ -2661,7 +2737,11 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
           keyboard: TextInputType.number,
         );
         if (code == null || code.isEmpty || !mounted) return;
-        r = await _vault.telegramSubmitCode(code);
+        r = await showProgressWhile(
+          context,
+          'Talking to Telegram...',
+          () => _vault.telegramSubmitCode(code),
+        );
       } else if (status == 'waitPassword') {
         final password = await ask(
           'Telegram login',
@@ -2670,7 +2750,11 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
           obscure: true,
         );
         if (password == null || password.isEmpty || !mounted) return;
-        r = await _vault.telegramSubmitPassword(password);
+        r = await showProgressWhile(
+          context,
+          'Talking to Telegram...',
+          () => _vault.telegramSubmitPassword(password),
+        );
       } else {
         showSnack(
           context,
@@ -2712,7 +2796,11 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       ),
     );
     if (pinDone != true || newPin == null || !mounted) return;
-    final result = await _vault.telegramRestore(phrase, newPin!);
+    final result = await showProgressWhile(
+      context,
+      'Downloading backup from Telegram...',
+      () => _vault.telegramRestore(phrase, newPin!),
+    );
     if (!mounted) return;
     if (result['status'] == 'ok') {
       await _enterHome();
@@ -4671,14 +4759,44 @@ class _TelegramStatusRowState extends State<_TelegramStatusRow> {
     _check();
   }
 
+  int _checkRun = 0;
+
+  /// Polls the (now non-blocking) native status until the auth
+  /// stage settles. Bounded: after ~24 s it stops and shows a
+  /// plain error with Retry + Continue login, instead of
+  /// "Checking..." forever (v0.6.3).
   Future<void> _check() async {
-    Map<String, dynamic> r;
-    try {
+    final run = ++_checkRun;
+    setState(() {
+      _stage = null;
+      _error = null;
+    });
+    Map<String, dynamic> r = const {'status': 'starting', 'stage': 'starting'};
+    final deadline = DateTime.now().add(const Duration(seconds: 24));
+    while (true) {
       r = await widget.vault.telegramStatus();
-    } catch (_) {
-      r = const {'status': 'error', 'stage': 'error'};
+      if (!mounted || run != _checkRun) return;
+      final st =
+          (r['stage'] as String?) ??
+          (r['status'] == 'ok' ? 'ready' : r['status'] as String?);
+      final settled = st != null && st != 'starting' && st != 'closed';
+      if (settled || DateTime.now().isAfter(deadline)) {
+        if (!settled) {
+          r = const {
+            'status': 'error',
+            'stage': 'timeout',
+            'error':
+                'Telegram did not respond in time. Check your '
+                'internet connection, then tap Retry or Continue '
+                'login.',
+          };
+        }
+        break;
+      }
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (!mounted || run != _checkRun) return;
     }
-    if (!mounted) return;
+    if (!mounted || run != _checkRun) return;
     final stage =
         (r['stage'] as String?) ??
         (r['status'] == 'ok' ? 'ready' : r['status'] as String?);
@@ -4704,40 +4822,54 @@ class _TelegramStatusRowState extends State<_TelegramStatusRow> {
   Widget build(BuildContext context) {
     final stage = _stage;
     final needsLogin = telegramStageNeedsLogin(stage);
-    final isError = stage == 'error';
+    final isError = stage == 'error' || stage == 'timeout';
     final ready = stage == 'ready';
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: stage == null
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Icon(
-                    ready
-                        ? Icons.check_circle_rounded
-                        : Icons.info_outline_rounded,
-                    size: 18,
-                    color: ready ? _kAccent : _kDanger,
-                  ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: stage == null
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        ready
+                            ? Icons.check_circle_rounded
+                            : Icons.info_outline_rounded,
+                        size: 18,
+                        color: ready ? _kAccent : _kDanger,
+                      ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  telegramStageMessage(stage, error: _error, name: _name),
+                  style: const TextStyle(color: _kMuted, height: 1.35),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              telegramStageMessage(stage, error: _error, name: _name),
-              style: const TextStyle(color: _kMuted, height: 1.35),
-            ),
-          ),
+          // Continue login is always reachable once the check
+          // settles or fails — it never waits for the check.
           if (needsLogin || isError)
-            TextButton(
-              onPressed: widget.onContinueLogin,
-              child: Text(needsLogin ? 'Continue login' : 'Try again'),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (isError)
+                  TextButton(onPressed: _check, child: const Text('Retry')),
+                TextButton(
+                  onPressed: widget.onContinueLogin,
+                  child: const Text('Continue login'),
+                ),
+              ],
             ),
         ],
       ),
@@ -5068,6 +5200,7 @@ class _SettingsTab extends StatelessWidget {
       if (entered == null || entered.isEmpty || !context.mounted) return;
       clientId = entered;
     }
+    showSnack(context, 'Opening Google sign-in...');
     final connect = await vault.driveConnect(clientId: clientId);
     await onSettingsChanged();
     if (!context.mounted) return;
@@ -5096,8 +5229,11 @@ class _SettingsTab extends StatelessWidget {
       );
       return;
     }
-    showSnack(context, 'Backing up to Google Drive...');
-    final status = await vault.driveBackupNow();
+    final status = await showProgressWhile(
+      context,
+      'Backing up to Google Drive...',
+      () => vault.driveBackupNow(),
+    );
     await onSettingsChanged();
     if (!context.mounted) return;
     showSnack(
@@ -5165,7 +5301,11 @@ class _SettingsTab extends StatelessWidget {
       ),
     );
     if (confirm != true || !context.mounted) return;
-    final status = await vault.driveRestore(phrase, newPin!);
+    final status = await showProgressWhile(
+      context,
+      'Downloading backup from Google Drive...',
+      () => vault.driveRestore(phrase, newPin!),
+    );
     if (!context.mounted) return;
     if (status == 'ok') {
       await onReload();
@@ -5210,7 +5350,11 @@ class _SettingsTab extends StatelessWidget {
       ),
     );
     if (yes != true || !context.mounted) return;
-    final status = await vault.driveDeleteBackup();
+    final status = await showProgressWhile(
+      context,
+      'Deleting Drive backup...',
+      () => vault.driveDeleteBackup(),
+    );
     await onSettingsChanged();
     if (!context.mounted) return;
     showSnack(
@@ -5243,9 +5387,20 @@ class _SettingsTab extends StatelessWidget {
       ),
     );
     if (yes != true || !context.mounted) return;
-    await vault.driveDisconnect();
+    final status = await showProgressWhile(
+      context,
+      'Disconnecting Google Drive...',
+      () => vault.driveDisconnect(),
+    );
     await onSettingsChanged();
-    if (context.mounted) showSnack(context, 'Google Drive disconnected.');
+    if (context.mounted) {
+      showSnack(
+        context,
+        status == 'ok'
+            ? 'Google Drive disconnected.'
+            : _driveStatusMessage(status),
+      );
+    }
   }
 
   // ---- Telegram backup flows (optional, beside Drive) --------------------
@@ -5332,9 +5487,12 @@ class _SettingsTab extends StatelessWidget {
   /// Returns true when Telegram is connected at the end (so the
   /// restore flow can continue straight to the recovery key).
   Future<bool> _telegramConnectFlow(BuildContext context) async {
-    var r = await vault.telegramStatus();
-    if (!context.mounted) return false;
-    if (r['configured'] != true) {
+    // Opens immediately (v0.6.3): no status check is awaited
+    // first, so Continue login can never sit silently behind a
+    // stuck "Checking..." — the saved settings say whether
+    // api_id/api_hash exist, and the native connect re-checks.
+    Map<String, dynamic> r;
+    if (!settings.telegramConfigured) {
       final apiId = await _telegramTextDialog(
         context,
         title: 'Connect Telegram',
@@ -5360,13 +5518,31 @@ class _SettingsTab extends StatelessWidget {
         obscure: true,
       );
       if (apiHash == null || apiHash.isEmpty || !context.mounted) return false;
-      showSnack(context, 'Connecting to Telegram...');
-      r = await vault.telegramConnect(apiId: apiId, apiHash: apiHash);
+      r = await showProgressWhile(
+        context,
+        'Connecting to Telegram...',
+        () => vault.telegramConnect(apiId: apiId, apiHash: apiHash),
+      );
       if (!context.mounted) return false;
     } else {
-      showSnack(context, 'Connecting to Telegram...');
-      r = await vault.telegramConnect();
+      r = await showProgressWhile(
+        context,
+        'Connecting to Telegram...',
+        () => vault.telegramConnect(),
+      );
       if (!context.mounted) return false;
+      if (r['status'] == 'notConfigured') {
+        // Settings said configured but the native side has no
+        // credentials: say so and offer entry instead of a
+        // dead end.
+        showSnack(
+          context,
+          'No saved api_id/api_hash was found. Enter them again.',
+          duration: const Duration(seconds: 6),
+        );
+        await onSettingsChanged();
+        return false;
+      }
     }
     // Walk the login stages until ready or cancelled.
     while (true) {
@@ -5407,7 +5583,11 @@ class _SettingsTab extends StatelessWidget {
           await onSettingsChanged();
           return false;
         }
-        r = await vault.telegramSubmitPhone(phone);
+        r = await showProgressWhile(
+          context,
+          'Talking to Telegram...',
+          () => vault.telegramSubmitPhone(phone),
+        );
       } else if (status == 'waitCode') {
         final code = await _telegramTextDialog(
           context,
@@ -5420,7 +5600,11 @@ class _SettingsTab extends StatelessWidget {
           await onSettingsChanged();
           return false;
         }
-        r = await vault.telegramSubmitCode(code);
+        r = await showProgressWhile(
+          context,
+          'Talking to Telegram...',
+          () => vault.telegramSubmitCode(code),
+        );
       } else if (status == 'waitPassword') {
         final password = await _telegramTextDialog(
           context,
@@ -5435,7 +5619,11 @@ class _SettingsTab extends StatelessWidget {
           await onSettingsChanged();
           return false;
         }
-        r = await vault.telegramSubmitPassword(password);
+        r = await showProgressWhile(
+          context,
+          'Talking to Telegram...',
+          () => vault.telegramSubmitPassword(password),
+        );
       } else {
         await onSettingsChanged();
         if (context.mounted) {
@@ -5466,8 +5654,11 @@ class _SettingsTab extends StatelessWidget {
       );
       return;
     }
-    showSnack(context, 'Backing up to Telegram...');
-    final r = await vault.telegramBackupNow();
+    final r = await showProgressWhile(
+      context,
+      'Backing up to Telegram...',
+      () => vault.telegramBackupNow(),
+    );
     await onSettingsChanged();
     if (!context.mounted) return;
     showSnack(
@@ -5486,15 +5677,10 @@ class _SettingsTab extends StatelessWidget {
   /// recovery key. Restore logic itself is unchanged (latest
   /// complete set, recovery key required, atomic replace).
   Future<void> _telegramRestoreFlow(BuildContext context) async {
-    var connected = settings.telegramConnected;
-    try {
-      final st = await vault.telegramStatus();
-      connected = st['connected'] == true;
-    } catch (_) {
-      // Keep the settings value; the native restore still refuses
-      // plainly if Telegram is not actually connected.
-    }
-    if (!context.mounted) return;
+    // Steps dialog opens immediately from the saved settings
+    // (v0.6.3); the native restore still refuses plainly if
+    // Telegram is not actually connected.
+    final connected = settings.telegramConnected;
     final go = await showTelegramRestoreStepsDialog(
       context,
       connected: connected,
@@ -5560,8 +5746,11 @@ class _SettingsTab extends StatelessWidget {
       ),
     );
     if (confirm != true || !context.mounted) return;
-    showSnack(context, 'Downloading backup from Telegram...');
-    final r = await vault.telegramRestore(phrase, newPin!);
+    final r = await showProgressWhile(
+      context,
+      'Downloading backup from Telegram...',
+      () => vault.telegramRestore(phrase, newPin!),
+    );
     if (!context.mounted) return;
     if (r['status'] == 'ok') {
       await onReload();
@@ -5607,7 +5796,11 @@ class _SettingsTab extends StatelessWidget {
       ),
     );
     if (yes != true || !context.mounted) return;
-    final r = await vault.telegramDeleteBackup();
+    final r = await showProgressWhile(
+      context,
+      'Deleting Telegram backup...',
+      () => vault.telegramDeleteBackup(),
+    );
     await onSettingsChanged();
     if (!context.mounted) return;
     showSnack(
@@ -5651,14 +5844,21 @@ class _SettingsTab extends StatelessWidget {
       ),
     );
     if (yes != true || !context.mounted) return;
-    await vault.telegramDisconnect();
+    final r = await showProgressWhile(
+      context,
+      wasConnected ? 'Disconnecting Telegram...' : 'Removing...',
+      () => vault.telegramDisconnect(),
+    );
     await onSettingsChanged();
     if (context.mounted) {
       showSnack(
         context,
-        wasConnected
-            ? 'Telegram disconnected.'
-            : 'Telegram api_id/api_hash removed.',
+        r['status'] == 'ok'
+            ? (wasConnected
+                  ? 'Telegram disconnected.'
+                  : 'Telegram api_id/api_hash removed.')
+            : _telegramStatusMessage(r),
+        duration: const Duration(seconds: 6),
       );
     }
   }

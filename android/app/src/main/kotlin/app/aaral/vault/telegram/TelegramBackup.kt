@@ -266,6 +266,42 @@ class TelegramBackup(
      * (ready, or waiting for phone/code/password). Returns the stage.
      * Safe to call repeatedly; an existing session is reused.
      */
+    /**
+     * Non-blocking start for status checks (v0.6.3): creates the
+     * TDLib client if needed and returns the current stage at once
+     * (often "starting"). The UI polls; it must never queue behind
+     * a long wait, or tapping Continue login appears to do nothing.
+     */
+    @Synchronized
+    fun startAsync(): String {
+        if (!hasCredentials()) return STAGE_NOT_CONFIGURED
+        if (client == null && stage != STAGE_ERROR) createClient()
+        return stage
+    }
+
+    private fun createClient() {
+        if (!loadCredentials()) {
+            stage = STAGE_NOT_CONFIGURED
+            return
+        }
+        lastError = null
+        stage = STAGE_STARTING
+        try {
+            Client.setLogMessageHandler(2) { _, _ -> }
+            client = Client.create(
+                { obj -> if (obj is TdApi.Update) onUpdate(obj) },
+                { e -> lastError = e.message },
+                null)
+            sendAsync(TdApi.SetLogVerbosityLevel(2))
+        } catch (e: UnsatisfiedLinkError) {
+            lastError = "Telegram library is missing in this build."
+            stage = STAGE_ERROR
+        } catch (e: Throwable) {
+            lastError = e.message
+            stage = STAGE_ERROR
+        }
+    }
+
     @Synchronized
     fun ensureStarted(timeoutMs: Long = 30_000): String {
         if (!hasCredentials()) return STAGE_NOT_CONFIGURED
@@ -284,23 +320,8 @@ class TelegramBackup(
             client = null
         }
         if (client == null) {
-            if (!loadCredentials()) return STAGE_NOT_CONFIGURED
-            lastError = null
-            stage = STAGE_STARTING
-            try {
-                Client.setLogMessageHandler(2) { _, _ -> }
-                client = Client.create(
-                    { obj -> if (obj is TdApi.Update) onUpdate(obj) },
-                    { e -> lastError = e.message },
-                    null)
-                sendAsync(TdApi.SetLogVerbosityLevel(2))
-            } catch (e: UnsatisfiedLinkError) {
-                lastError = "Telegram library is missing in this build."
-                stage = STAGE_ERROR
-                return stage
-            } catch (e: Throwable) {
-                lastError = e.message
-                stage = STAGE_ERROR
+            createClient()
+            if (stage == STAGE_ERROR || stage == STAGE_NOT_CONFIGURED) {
                 return stage
             }
         }
@@ -312,6 +333,15 @@ class TelegramBackup(
                     return stage
             }
             Thread.sleep(100)
+        }
+        // Still starting after the wait: report a clear error so
+        // the UI stops saying "Checking..." forever. The stage
+        // itself stays "starting", so a later retry can still
+        // succeed once TDLib settles.
+        if (stage == STAGE_STARTING) {
+            lastError = "Telegram did not respond in time. " +
+                "Check your internet connection and try again."
+            return STAGE_ERROR
         }
         return stage
     }
@@ -385,8 +415,16 @@ class TelegramBackup(
             .apply { mkdirs() }
         val filesDir = File(context.filesDir, "telegram/tdlib-files")
             .apply { mkdirs() }
+        // NEVER block here (v0.6.3 root-cause fix): this runs on
+        // TDLib's update thread, and TDLib delivers the result of
+        // SetTdlibParameters on that same thread. The old blocking
+        // send() therefore deadlocked until its 120 s timeout, the
+        // auth stage stayed "starting", Settings said "Checking
+        // Telegram connection..." forever, and Continue login
+        // queued behind it doing nothing visible.
         try {
-            send(TdApi.SetTdlibParameters(
+            val c = client ?: return
+            c.send(TdApi.SetTdlibParameters(
                 false,
                 dbDir.absolutePath,
                 filesDir.absolutePath,
@@ -400,8 +438,14 @@ class TelegramBackup(
                 "en",
                 Build.MODEL ?: "Android",
                 "Android ${Build.VERSION.RELEASE}",
-                APP_VERSION))
-        } catch (e: TdException) {
+                APP_VERSION)) { result ->
+                if (result is TdApi.Error) {
+                    lastError = TelegramBackupLogic.friendlyAuthError(
+                        result.message)
+                    stage = STAGE_ERROR
+                }
+            }
+        } catch (e: Exception) {
             lastError = TelegramBackupLogic.friendlyAuthError(e.message)
             stage = STAGE_ERROR
         }
@@ -410,6 +454,10 @@ class TelegramBackup(
     // ---- login steps (each returns the new stage) ---------------------------
 
     fun submitPhone(phone: String): String {
+        if (stage != STAGE_WAIT_PHONE) {
+            val settled = ensureStarted()
+            if (settled != STAGE_WAIT_PHONE) return settled
+        }
         lastError = null
         return try {
             send(TdApi.SetAuthenticationPhoneNumber(
@@ -425,6 +473,10 @@ class TelegramBackup(
     }
 
     fun submitCode(code: String): String {
+        if (stage != STAGE_WAIT_CODE) {
+            val settled = ensureStarted()
+            if (settled != STAGE_WAIT_CODE) return settled
+        }
         lastError = null
         return try {
             send(TdApi.CheckAuthenticationCode(code.trim()))
@@ -436,6 +488,10 @@ class TelegramBackup(
     }
 
     fun submitPassword(password: String): String {
+        if (stage != STAGE_WAIT_PASSWORD) {
+            val settled = ensureStarted()
+            if (settled != STAGE_WAIT_PASSWORD) return settled
+        }
         lastError = null
         return try {
             send(TdApi.CheckAuthenticationPassword(password))
@@ -766,7 +822,7 @@ class TelegramBackup(
         const val STAGE_CLOSED = "closed"
         const val STAGE_ERROR = "error"
 
-        private const val APP_VERSION = "0.6.1"
+        private const val APP_VERSION = "0.6.3"
         private val AAD = "aaral-telegram".toByteArray(Charsets.UTF_8)
 
         private const val PREF_API_ID_ENC = "telegram_api_id_enc"

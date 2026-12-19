@@ -12,11 +12,27 @@ colour, no text, readable at small sizes; used for the adaptive
 launcher icon (with monochrome themed-icon support), legacy mipmaps,
 and the in-app logo mark.
 
-**Status: v0.6.2 test build (phase 6: Telegram backup).** This is an early, unaudited build for
+**Status: v0.6.3 test build (phase 6: Telegram backup).** This is an early, unaudited build for
 testing. Do not store your only copy of critical documents (NID,
 passport, etc.) in it yet. See "Limitations" below.
 
-**v0.6.2:** two findability/choice fixes. (1) Settings → Security →
+**v0.6.3:** bug fix — Telegram **Continue login did nothing** and
+"Checking Telegram connection…" could stick forever. Root cause:
+`SetTdlibParameters` was sent with a blocking call on TDLib's own
+update thread, but TDLib delivers that call's result on the same
+thread, so it deadlocked until a 120 s timeout and the auth stage
+never left "starting"; on top of that, the status check and
+Continue login queued on the same single executor, and the connect
+flow awaited a status check before showing anything. Fixes: the
+parameters are sent asynchronously; Telegram work runs on its own
+thread; the status check is non-blocking and the UI polls it with
+a ~24 s bound, then shows a plain error with **Retry** and
+**Continue login**; Continue login opens the login flow
+immediately with a progress dialog; every Telegram/Drive button
+(Connect, Back up now, Restore, Delete cloud backup, Disconnect)
+shows progress at once and turns any failure/timeout into an
+English message — no silent dead taps. Saved api_id/api_hash and
+all vault data are untouched by the update. **v0.6.2:** two findability/choice fixes. (1) Settings → Security →
 **Block screenshots** switch (real vault only, **on by default** —
 the previous always-blocked behaviour). Turning it off first shows
 an English warning (screenshots could let another app or person
@@ -552,7 +568,7 @@ toolchain was assembled manually under `~/workspace/tools/`:
   retries while pre-fetching any missing Maven artifacts.
 - For the same socket reason, the crypto unit tests were compiled with
   the Kotlin compiler embeddable jar and run directly with JUnitCore
-  (98 tests, all passing; `flutter test` runs the 32 Dart/widget tests) instead of the Gradle test worker. On a normal
+  (98 tests, all passing; `flutter test` runs the 38 Dart/widget tests) instead of the Gradle test worker. On a normal
   machine `./gradlew :app:testDebugUnitTest` runs the same tests.
 - The resulting debug APK is ~151 MB because it is a universal debug
   build (all ABIs + JIT kernel blob). Release/split builds will be far

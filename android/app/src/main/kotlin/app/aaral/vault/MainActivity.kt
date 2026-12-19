@@ -88,6 +88,10 @@ import javax.crypto.spec.GCMParameterSpec
 class MainActivity : FlutterFragmentActivity() {
 
     private val executor = Executors.newSingleThreadExecutor()
+    // Telegram work gets its own thread (v0.6.3): a slow TDLib
+    // start must never queue behind — or block — vault operations,
+    // and a status check must never sit in front of Continue login.
+    private val telegramExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var vaultManager: VaultManager
 
@@ -1479,7 +1483,7 @@ class MainActivity : FlutterFragmentActivity() {
             return // stays pending; retried after next unlock
         }
         if (!vaultManager.real.hasRecoverySlot()) return
-        executor.execute {
+        telegramExecutor.execute {
             val status = telegramUploadBackup()
             if (status == "ok") {
                 prefs().edit()
@@ -1500,10 +1504,12 @@ class MainActivity : FlutterFragmentActivity() {
     private fun telegramPhotoPath(): String? =
         telegram.profile?.photoPath?.takeIf { File(it).isFile }
 
-    private fun telegramStateMap(status: String): Map<String, Any?> =
+    private fun telegramStateMap(status: String,
+                                 stage: String = telegram.stage):
+        Map<String, Any?> =
         mapOf(
             "status" to status,
-            "stage" to telegram.stage,
+            "stage" to stage,
             "configured" to telegram.hasCredentials(),
             "connected" to telegram.isConnected,
             "accountName" to telegram.profile?.name,
@@ -1518,17 +1524,21 @@ class MainActivity : FlutterFragmentActivity() {
             result.success(mapOf("status" to "error"))
             return
         }
-        executor.execute {
-            val stage = telegram.ensureStarted()
-            // Ready session: refresh name/@username/phone/photo so
-            // the reply (and Settings) show the real account.
-            if (stage == TelegramBackup.STAGE_READY) {
-                telegram.refreshProfile()
+        // Non-blocking (v0.6.3): kick TDLib off and report the
+        // current stage at once; the UI polls until it settles or
+        // its own timeout shows an error with Retry. Blocking here
+        // is what made "Checking..." stick and Continue login
+        // queue silently behind it.
+        telegramExecutor.execute {
+            val stage = telegram.startAsync()
+            if (stage == TelegramBackup.STAGE_READY &&
+                telegram.profile == null) {
+                Thread { telegram.refreshProfile() }.start()
             }
             mainHandler.post {
                 result.success(telegramStateMap(
                     if (stage == TelegramBackup.STAGE_READY) "ok"
-                    else stage))
+                    else stage, stage))
             }
         }
     }
@@ -1539,7 +1549,7 @@ class MainActivity : FlutterFragmentActivity() {
             result.success(mapOf("status" to "error"))
             return
         }
-        executor.execute {
+        telegramExecutor.execute {
             if (!apiId.isNullOrBlank() || !apiHash.isNullOrBlank()) {
                 if (!telegram.saveCredentials(
                         apiId ?: "", apiHash ?: "")) {
@@ -1556,7 +1566,7 @@ class MainActivity : FlutterFragmentActivity() {
             mainHandler.post {
                 result.success(telegramStateMap(
                     if (stage == TelegramBackup.STAGE_READY) "ok"
-                    else stage))
+                    else stage, stage))
             }
         }
     }
@@ -1567,7 +1577,7 @@ class MainActivity : FlutterFragmentActivity() {
             result.success(mapOf("status" to "error"))
             return
         }
-        executor.execute {
+        telegramExecutor.execute {
             val stage = try {
                 action()
             } catch (e: Exception) {
@@ -1579,7 +1589,7 @@ class MainActivity : FlutterFragmentActivity() {
             mainHandler.post {
                 result.success(telegramStateMap(
                     if (stage == TelegramBackup.STAGE_READY) "ok"
-                    else stage))
+                    else stage, stage))
             }
         }
     }
@@ -1589,7 +1599,7 @@ class MainActivity : FlutterFragmentActivity() {
             result.success(mapOf("status" to "error"))
             return
         }
-        executor.execute {
+        telegramExecutor.execute {
             telegram.disconnect()
             prefs().edit()
                 .putBoolean(TelegramBackup.PREF_PENDING, false).apply()
@@ -1624,7 +1634,7 @@ class MainActivity : FlutterFragmentActivity() {
             result.success(mapOf("status" to "error"))
             return
         }
-        executor.execute {
+        telegramExecutor.execute {
             val status = telegramUploadBackup()
             if (status == "ok") {
                 prefs().edit()
@@ -1642,7 +1652,7 @@ class MainActivity : FlutterFragmentActivity() {
             result.success(mapOf("status" to "error"))
             return
         }
-        executor.execute {
+        telegramExecutor.execute {
             val status = telegram.deleteBackups()
             mainHandler.post {
                 result.success(telegramStateMap(status))
@@ -1656,7 +1666,7 @@ class MainActivity : FlutterFragmentActivity() {
             result.success(mapOf("status" to "error"))
             return
         }
-        executor.execute {
+        telegramExecutor.execute {
             val tmpDir = File(filesDir, "tmp").apply { mkdirs() }
             val tmp = File(tmpDir, "telegram-restore.aaralbak")
             val status = try {
