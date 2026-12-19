@@ -54,7 +54,9 @@ import app.aaral.vault.telegram.TelegramBackup
 import app.aaral.vault.security.Disguise
 import app.aaral.vault.security.IntruderCamera
 import app.aaral.vault.security.IntruderPolicy
+import app.aaral.vault.security.BooleanStore
 import app.aaral.vault.security.IntruderStore
+import app.aaral.vault.security.ScreenshotPreference
 import app.aaral.vault.crypto.RecoveryPhrase
 import app.aaral.vault.vault.ManagerUnlock
 import app.aaral.vault.vault.VaultCore
@@ -105,6 +107,13 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingIntruderPermission: MethodChannel.Result? = null
     private var pendingVideoPlayer: MethodChannel.Result? = null
     private var pendingShare: MethodChannel.Result? = null
+
+    /**
+     * True while a PIN-entry or recovery-key screen is visible (the UI
+     * layer reports it via "setSensitiveScreen"). Those screens always
+     * block screenshots, whatever the Settings switch says (v0.6.2).
+     */
+    @Volatile private var sensitiveScreen = false
 
     /**
      * Intruder-selfie store: encrypted with its OWN device-bound
@@ -167,12 +176,18 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Block screenshots, screen recording and Recents thumbnails.
+        // Block screenshots, screen recording and Recents thumbnails
+        // from the first frame: the app starts locked, and the locked
+        // state always blocks (see ScreenshotPolicy). The Settings
+        // "Block screenshots" switch can only relax this inside the
+        // unlocked real vault, never on PIN/recovery screens or in
+        // the decoy vault.
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
         )
         vaultManager = VaultManager(filesDir, AndroidKeystoreDeviceCipher())
+        applyScreenshotPolicy()
         // Clean up any plaintext temp files a previous process left behind.
         File(filesDir, "tmp").deleteRecursively()
         File(cacheDir, "share").deleteRecursively()
@@ -193,6 +208,7 @@ class MainActivity : FlutterFragmentActivity() {
                     vaultManager.real.createVault(pin.toCharArray())
                     vaultManager.real.lock()
                     vaultManager.unlock(pin.toCharArray())
+                    applyScreenshotPolicy()
                     true
                 }
             }
@@ -216,6 +232,7 @@ class MainActivity : FlutterFragmentActivity() {
                         is ManagerUnlock.Success -> 0
                     }
                     maybeCaptureIntruder(failCount)
+                    applyScreenshotPolicy()
                     unlockResultMap(r)
                 }
             }
@@ -224,7 +241,9 @@ class MainActivity : FlutterFragmentActivity() {
                 File(cacheDir, "share").deleteRecursively()
                 // PDF-viewer and media-playback plaintext temp files.
                 File(filesDir, "tmp").deleteRecursively()
-                vaultManager.lock(); true
+                vaultManager.lock()
+                applyScreenshotPolicy()
+                true
             }
             "listItems" -> runAsync(result) {
                 vault.list().map { e ->
@@ -446,7 +465,14 @@ class MainActivity : FlutterFragmentActivity() {
                     // is real-vault only (it explains decoy/recovery),
                     // so a decoy session just gets the default.
                     "guideLanguage" to if (vaultManager.activeIsDecoy) "bn"
-                        else prefs().getString(PREF_GUIDE_LANGUAGE, "bn")
+                        else prefs().getString(PREF_GUIDE_LANGUAGE, "bn"),
+                    // "Block screenshots" switch (v0.6.2), real vault
+                    // only. A decoy session hears the neutral default
+                    // (blocked) so the real choice never leaks there;
+                    // the switch itself is hidden in the decoy.
+                    "blockScreenshots" to
+                        screenshotPreference().reported(
+                            vaultManager.activeIsDecoy)
                 )
             )
             "verifyRealPin" -> {
@@ -495,8 +521,10 @@ class MainActivity : FlutterFragmentActivity() {
             "recoverWithPhrase" -> {
                 val phrase = call.argument<String>("phrase") ?: return badArgs(result)
                 runAsync(result) {
-                    unlockResultMap(vaultManager.recoverWithPhrase(
-                        RecoveryPhrase.normalize(phrase)))
+                    val r = vaultManager.recoverWithPhrase(
+                        RecoveryPhrase.normalize(phrase))
+                    applyScreenshotPolicy()
+                    unlockResultMap(r)
                 }
             }
             "resetPinAfterRecovery" -> {
@@ -515,6 +543,28 @@ class MainActivity : FlutterFragmentActivity() {
             "setAutoLock" -> {
                 val sec = call.argument<Int>("sec") ?: return badArgs(result)
                 prefs().edit().putInt(PREF_AUTO_LOCK_SEC, sec).apply()
+                result.success(true)
+            }
+            "setBlockScreenshots" -> {
+                val block = call.argument<Boolean>("block")
+                    ?: return badArgs(result)
+                // Only the unlocked real vault may change this; a
+                // decoy/locked session changes nothing (and hears the
+                // neutral blocked default back).
+                screenshotPreference().set(
+                    block,
+                    sessionUnlocked = vaultManager.current.isUnlocked,
+                    decoySession = vaultManager.activeIsDecoy)
+                applyScreenshotPolicy()
+                result.success(mapOf(
+                    "blockScreenshots" to screenshotPreference().reported(
+                        vaultManager.activeIsDecoy)))
+            }
+            "setSensitiveScreen" -> {
+                // PIN-entry / recovery-key screen visible or gone.
+                // Those screens always block screenshots.
+                sensitiveScreen = call.argument<Boolean>("sensitive") ?: false
+                applyScreenshotPolicy()
                 result.success(true)
             }
             "setAutoDeleteOriginals" -> {
@@ -872,6 +922,41 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun prefs() = getSharedPreferences("aaral_settings", Context.MODE_PRIVATE)
 
+    /** The persisted "Block screenshots" choice over SharedPreferences. */
+    private fun screenshotPreference() = ScreenshotPreference(object : BooleanStore {
+        override fun getBoolean(key: String, default: Boolean): Boolean =
+            prefs().getBoolean(key, default)
+        override fun putBoolean(key: String, value: Boolean) {
+            // commit(), not apply(): the choice must survive an
+            // immediate restart/kill, in both directions.
+            prefs().edit().putBoolean(key, value).commit()
+        }
+    })
+
+    /**
+     * Applies the screenshot policy to the window right now (no
+     * restart): FLAG_SECURE on unless the user turned blocking off
+     * AND this is the unlocked real vault AND no PIN/recovery screen
+     * is showing. Safe to call from the executor thread.
+     */
+    private fun applyScreenshotPolicy() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { applyScreenshotPolicy() }
+            return
+        }
+        val block = screenshotPreference().shouldBlock(
+            sessionUnlocked = vaultManager.current.isUnlocked,
+            decoySession = vaultManager.activeIsDecoy,
+            sensitiveScreen = sensitiveScreen)
+        if (block) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     /**
      * Reports real lock/unlock progress to the UI animation overlay.
      * [op] is "lock" or "unlock"; [phase] is "encrypt" while files are
@@ -946,6 +1031,9 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Re-apply in case the session changed while another activity
+        // (video player, system settings, picker) was in front.
+        if (::vaultManager.isInitialized) applyScreenshotPolicy()
         val pending = pendingAllFilesAccess
         if (pending != null) {
             pendingAllFilesAccess = null
@@ -2867,8 +2955,10 @@ class MainActivity : FlutterFragmentActivity() {
 
     // ---- in-vault media playback ------------------------------------------------
     // Video/audio are decrypted (chunked, so big files never sit in memory)
-    // to an app-private temp file and played by VideoPlayerActivity with
-    // FLAG_SECURE. The temp file is deleted when the player closes, when
+    // to an app-private temp file and played by VideoPlayerActivity. The
+    // player gets FLAG_SECURE unless the user turned screenshot blocking
+    // off in the real vault (the decoy always blocks). The temp file is
+    // deleted when the player closes, when
     // the vault locks, and on app start. It is never in shared storage.
     //
     // The channel result completes only when the player activity
@@ -2927,6 +3017,13 @@ class MainActivity : FlutterFragmentActivity() {
                             putExtra(VideoPlayerActivity.EXTRA_TITLE, entry.name)
                             putExtra(VideoPlayerActivity.EXTRA_IS_AUDIO,
                                 entry.mime.startsWith("audio/"))
+                            putExtra(
+                                VideoPlayerActivity.EXTRA_BLOCK_SCREENSHOTS,
+                                screenshotPreference().shouldBlock(
+                                    sessionUnlocked = true,
+                                    decoySession =
+                                        vaultManager.activeIsDecoy,
+                                    sensitiveScreen = false))
                         }
                     @Suppress("DEPRECATION")
                     startActivityForResult(intent, REQUEST_VIDEO_PLAYER)
@@ -3377,6 +3474,7 @@ class MainActivity : FlutterFragmentActivity() {
                                     status = "error"
                                 }
                                 val s = status
+                                applyScreenshotPolicy()
                                 mainHandler.post {
                                     result.success(mapOf("status" to s))
                                 }
@@ -3434,6 +3532,6 @@ class MainActivity : FlutterFragmentActivity() {
         private const val PREF_INTRUDER_LAST_SEEN = "intruder_last_seen_ms"
         private const val INTRUDER_KEY_ALIAS = "aaral_intruder_key_v1"
         private const val PREF_GUIDE_LANGUAGE = "guide_language"
-        private const val APP_VERSION = "0.6.1"
+        private const val APP_VERSION = "0.6.2"
     }
 }

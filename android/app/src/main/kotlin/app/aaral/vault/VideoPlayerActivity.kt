@@ -16,8 +16,10 @@ import java.io.File
 
 /**
  * In-vault video/audio player. Plays the app-private decrypted temp file
- * prepared by MainActivity (chunked decryption, never shared storage)
- * with FLAG_SECURE so it cannot be screenshotted or recorded. The temp
+ * prepared by MainActivity (chunked decryption, never shared storage).
+ * FLAG_SECURE is on unless the user turned screenshot blocking off in
+ * the real vault (MainActivity passes the decision in; the decoy
+ * vault always blocks). The temp
  * file is deleted when this screen closes; MainActivity also deletes it
  * on vault lock and app start.
  *
@@ -38,10 +40,14 @@ class VideoPlayerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE
-        )
+        // Default blocked; only an explicit extra from MainActivity
+        // (user turned blocking off in the real vault) relaxes it.
+        if (intent.getBooleanExtra(EXTRA_BLOCK_SCREENSHOTS, true)) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE
+            )
+        }
         val path = intent.getStringExtra(EXTRA_PATH)
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "Aaral"
         val isAudio = intent.getBooleanExtra(EXTRA_IS_AUDIO, false)
@@ -175,5 +181,6 @@ class VideoPlayerActivity : Activity() {
         const val EXTRA_PATH = "path"
         const val EXTRA_TITLE = "title"
         const val EXTRA_IS_AUDIO = "isAudio"
+        const val EXTRA_BLOCK_SCREENSHOTS = "blockScreenshots"
     }
 }

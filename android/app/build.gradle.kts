@@ -17,10 +17,10 @@ android {
         applicationId = "app.aaral.vault"
         minSdk = 26
         targetSdk = flutter.targetSdkVersion
-        // Keep in sync with pubspec.yaml version (0.6.1+13). Set explicitly so
+        // Keep in sync with pubspec.yaml version (0.6.2+14). Set explicitly so
         // direct Gradle builds (without the Flutter tool) also stamp it right.
-        versionCode = 13
-        versionName = "0.6.1"
+        versionCode = 14
+        versionName = "0.6.2"
     }
 
     // TDLib (optional Telegram backup): Java API jar + libtdjni.so are

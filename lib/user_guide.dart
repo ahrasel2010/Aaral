@@ -185,7 +185,9 @@ const guideChaptersEn = <GuideChapter>[
     'Viewing & unlocking files',
     '1. Tap any file inside the vault to view or play it — photos, '
         'videos, music and PDFs all open inside Aaral. Screenshots '
-        'are blocked while you view.\n'
+        'are blocked while you view (Settings → Block screenshots, '
+        'on by default; PIN and recovery key screens always stay '
+        'blocked even if you turn it off).\n'
         '2. In the video player, tap the video to show the '
         'play/pause/seek controls. The ✕ button at the top-left is '
         'always visible; it and the phone\'s back button return you '
@@ -284,7 +286,23 @@ const guideChaptersEn = <GuideChapter>[
         'not connect anything — if login is not finished, '
         'Settings says "Not connected — login not finished", '
         'shows which step is waiting (phone number, login code '
-        'or 2FA password), and offers a Continue login button.',
+        'or 2FA password), and offers a Continue login button.\n'
+        '7. Restore from Telegram, step by step: open Settings → '
+        'Telegram backup and tap "Restore from Telegram" (it is '
+        'always shown there, connected or not). If Telegram is '
+        'not connected yet, first connect it — your own '
+        'api_id/api_hash, phone number, login code, and 2FA '
+        'password if you have one — logging in to the account '
+        'that holds the backup. Then enter your 24-word recovery '
+        'key and set a PIN for this phone. Aaral downloads the '
+        'latest complete backup from your private "Aaral Backup" '
+        'channel and restores it. Warning: restoring replaces '
+        'the current vault — its PIN and every file locked in '
+        'it — with the backup files, and this cannot be undone. '
+        'If the backup or the recovery key is wrong, nothing '
+        'changes. On a fresh install, tap "Restore from '
+        'Telegram" on the setup screen and follow the same '
+        'steps.',
   ),
   GuideChapter(
     'Folder access & auto-delete',
@@ -404,7 +422,9 @@ const guideChaptersBn = <GuideChapter>[
     'ফাইল দেখা ও আনলক করা',
     '১. ভল্টের ভেতরে যেকোনো ফাইলে ট্যাপ করলেই তা দেখা বা '
         'চালানো যাবে — ছবি, ভিডিও, গান ও PDF সবই আড়ালের ভেতরে '
-        'খোলে। দেখার সময় স্ক্রিনশট বন্ধ থাকে।\n'
+        'খোলে। দেখার সময় স্ক্রিনশট বন্ধ থাকে (Settings → Block '
+        'screenshots, ডিফল্ট চালু; বন্ধ করলেও PIN ও recovery key '
+        'স্ক্রিনে স্ক্রিনশট সবসময় বন্ধ থাকবে)।\n'
         '২. ভিডিও প্লেয়ারে ভিডিওতে ট্যাপ করলে play/pause/seek '
         'কন্ট্রোল ফিরে আসবে। উপরে বামদিকের ✕ বোতামটি সবসময় '
         'দেখা যায়; সেটি বা ফোনের back বোতাম চাপলে ভল্ট লক না '
@@ -506,7 +526,22 @@ const guideChaptersBn = <GuideChapter>[
         'বসালেই connect হয় না — লগইন শেষ না হলে Settings-এ '
         '"Not connected — login not finished" লেখা থাকবে, কোন '
         'ধাপ বাকি (ফোন নম্বর, লগইন কোড নাকি 2FA পাসওয়ার্ড) '
-        'তা দেখাবে, আর Continue login বোতাম থাকবে।',
+        'তা দেখাবে, আর Continue login বোতাম থাকবে।\n'
+        '৭. Telegram থেকে restore, ধাপে ধাপে: Settings → Telegram '
+        'backup খুলে "Restore from Telegram" চাপুন (connect থাকুক '
+        'বা না থাকুক, বোতামটি সবসময় সেখানে দেখা যাবে)। Telegram '
+        'connect করা না থাকলে আগে connect করুন — নিজের '
+        'api_id/api_hash, ফোন নম্বর, লগইন কোড, আর 2FA থাকলে '
+        'পাসওয়ার্ড দিয়ে, যে অ্যাকাউন্টে ব্যাকআপ আছে সেটিতে '
+        'লগইন করুন। তারপর ২৪ শব্দের recovery key দিন এবং এই '
+        'ফোনের জন্য PIN ঠিক করুন। আড়াল আপনার private "Aaral '
+        'Backup" channel থেকে সর্বশেষ সম্পূর্ণ ব্যাকআপ নামিয়ে '
+        'restore করবে। সতর্কবার্তা: restore করলে বর্তমান ভল্ট — '
+        'তার PIN ও ভেতরে লক করা সব ফাইল — ব্যাকআপের ফাইল দিয়ে '
+        'বদলে যাবে, এবং এটি ফেরানো যাবে না। ব্যাকআপ বা recovery '
+        'key ভুল হলে কিছুই বদলাবে না। নতুন ইনস্টলে setup '
+        'স্ক্রিনে "Restore from Telegram" চেপে একই ধাপ অনুসরণ '
+        'করুন।',
   ),
   GuideChapter(
     'Folder access ও Auto-delete',

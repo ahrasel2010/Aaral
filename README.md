@@ -12,10 +12,34 @@ colour, no text, readable at small sizes; used for the adaptive
 launcher icon (with monochrome themed-icon support), legacy mipmaps,
 and the in-app logo mark.
 
-**Status: v0.6.1 test build (phase 6: Telegram backup).** This is an early, unaudited build for
+**Status: v0.6.2 test build (phase 6: Telegram backup).** This is an early, unaudited build for
 testing. Do not store your only copy of critical documents (NID,
 passport, etc.) in it yet. See "Limitations" below.
 
+**v0.6.2:** two findability/choice fixes. (1) Settings → Security →
+**Block screenshots** switch (real vault only, **on by default** —
+the previous always-blocked behaviour). Turning it off first shows
+an English warning (screenshots could let another app or person
+see/save private files as normal pictures, and Aaral may appear in
+the Recent Apps preview); Cancel leaves it on. Off takes effect
+immediately, no restart, and the choice is remembered across
+restarts. Three things always stay blocked whatever the switch
+says: the **decoy vault** (the switch is hidden there and the real
+choice never leaks into it), **PIN-entry screens**, and the
+**recovery-key screens** (showing or entering the 24 words) — plus
+the locked state. The video player follows the same rule. (2)
+**Restore from Telegram is now always visible** in Settings →
+Telegram backup, connected or not: when not connected it says
+"Connect Telegram to restore your backup" and tapping it explains
+the steps, runs the connect/login flow, then continues to the
+recovery key. Before any Telegram restore (Settings or first
+install) a step-by-step dialog spells out: 1) connect Telegram,
+2) Restore from Telegram, 3) enter the 24-word recovery key and
+set a PIN, 4) the latest complete backup is downloaded and
+restored — with the warning that restoring replaces the current
+vault's PIN and files. Restore logic is unchanged (latest complete
+set, recovery key required, atomic). The User Guide backup chapter
+(Bangla + English) now carries the same Telegram restore steps.
 **v0.6.1:** Settings now shows exactly which account is connected —
 Telegram profile photo, name, @username and phone number
 ("Connected as ..."), the Google Drive account email — and, when
@@ -420,9 +444,9 @@ disguise from PackageManager states), the intruder-selfie threshold
 (3rd consecutive wrong PIN, off/no-permission never captures), the
 encrypted intruder store (roundtrip, no plaintext on disk, deletion,
 50-photo pruning, path-traversal and corrupt/foreign-entry
-handling), and wrong-PIN failure counting through VaultManager.
+handling), wrong-PIN failure counting through VaultManager, and the v0.6.2 screenshot policy (default blocked, choice persisted across restart, decoy always blocked and unable to see/change the real choice, PIN/recovery screens and the locked state always blocked).
 
-## Limitations of v0.6.1 (read before trusting it)
+## Limitations of v0.6.2 (read before trusting it)
 
 - **Recovery key = master key.** Anyone who has your 24 words can open
   the vault and any backup. Keep them written down offline, never in the
@@ -528,7 +552,7 @@ toolchain was assembled manually under `~/workspace/tools/`:
   retries while pre-fetching any missing Maven artifacts.
 - For the same socket reason, the crypto unit tests were compiled with
   the Kotlin compiler embeddable jar and run directly with JUnitCore
-  (91 tests, all passing; `flutter test` runs the 21 Dart/widget tests) instead of the Gradle test worker. On a normal
+  (98 tests, all passing; `flutter test` runs the 32 Dart/widget tests) instead of the Gradle test worker. On a normal
   machine `./gradlew :app:testDebugUnitTest` runs the same tests.
 - The resulting debug APK is ~151 MB because it is a universal debug
   build (all ABIs + JIT kernel blob). Release/split builds will be far

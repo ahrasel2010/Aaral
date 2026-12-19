@@ -397,6 +397,12 @@ class VaultSettings {
   /// User Guide language: 'bn' (default) or 'en'. Only the guide is
   /// bilingual; the rest of the UI stays English.
   final String guideLanguage;
+
+  /// "Block screenshots" switch (v0.6.2), default ON. Real vault
+  /// only: a decoy session always reports true (the switch is hidden
+  /// there and screenshots always stay blocked in the decoy), so the
+  /// real choice never leaks into the decoy.
+  final bool blockScreenshots;
   const VaultSettings({
     required this.autoLockSec,
     required this.version,
@@ -424,6 +430,7 @@ class VaultSettings {
     this.intruderCount = 0,
     this.intruderNewCount = 0,
     this.guideLanguage = 'bn',
+    this.blockScreenshots = true,
   });
 }
 
@@ -881,11 +888,40 @@ class VaultChannel {
       intruderCount: (r?['intruderCount'] as num?)?.toInt() ?? 0,
       intruderNewCount: (r?['intruderNewCount'] as num?)?.toInt() ?? 0,
       guideLanguage: r?['guideLanguage'] as String? ?? 'bn',
+      blockScreenshots: r?['blockScreenshots'] as bool? ?? true,
     );
   }
 
   Future<bool> setAutoLock(int sec) async =>
       await _channel.invokeMethod<bool>('setAutoLock', {'sec': sec}) ?? false;
+
+  /// Turns screenshot blocking on/off (real vault only; the native
+  /// side refuses in a decoy/locked session). Applies immediately —
+  /// no restart. Returns the value now in effect as reported to
+  /// this session.
+  Future<bool> setBlockScreenshots(bool block) async {
+    final r = await _channel.invokeMapMethod<String, dynamic>(
+      'setBlockScreenshots',
+      {'block': block},
+    );
+    return r?['blockScreenshots'] as bool? ?? block;
+  }
+
+  /// Tells the native side a PIN-entry / recovery-key screen is (or
+  /// is no longer) visible. Those screens always block screenshots,
+  /// whatever the Settings switch says. Static + error-swallowing:
+  /// guards fire from initState/dispose and must never crash the UI.
+  static Future<void> reportSensitiveScreen(bool sensitive) async {
+    try {
+      await _channel.invokeMethod<bool>('setSensitiveScreen', {
+        'sensitive': sensitive,
+      });
+    } catch (_) {
+      // No native side (tests) or channel gone: the window starts
+      // FLAG_SECURE and only this report can relax it, so failing
+      // closed is the safe direction.
+    }
+  }
 
   /// Turns popup-free auto-delete on/off. Turning it on without All
   /// files access opens Android's system settings; the future completes
@@ -1383,6 +1419,178 @@ class TelegramAccountAvatar extends StatelessWidget {
             ),
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Screenshot blocking (v0.6.2). Settings → "Block screenshots" is ON by
+// default (the old always-FLAG_SECURE behaviour). Turning it OFF allows
+// screenshots in the unlocked real vault only: the decoy vault always
+// blocks (and never shows the switch), and PIN-entry / recovery-key
+// screens always block. Those screens wrap themselves in
+// [SensitiveScreenGuard]; PinPad does it internally, so every PIN
+// screen is covered.
+// ---------------------------------------------------------------------------
+
+/// Warning shown before screenshot blocking is turned off. Cancel
+/// leaves the switch ON.
+const screenshotOffWarningText =
+    'If you allow screenshots, anyone holding your unlocked phone — '
+    'or another app that can capture the screen — could see and save '
+    'your private photos, videos and documents as normal pictures '
+    'outside the vault. Aaral may also become visible in the Recent '
+    'Apps preview.\n\n'
+    'PIN screens and the recovery key screen always stay blocked, '
+    'even with this switch off.';
+
+/// Step-by-step Telegram restore instructions (v0.6.2), shown before
+/// a restore starts so the flow is findable and the replace warning
+/// is impossible to miss. [connected] marks step 1 done;
+/// [replacesExisting] is false on a fresh install (nothing to lose).
+String telegramRestoreStepsText({
+  required bool connected,
+  required bool replacesExisting,
+}) {
+  final step1 = connected
+      ? '1. Connect Telegram — done, your Telegram account is '
+            'connected.'
+      : '1. Connect Telegram: tap Continue below and log in to the '
+            'Telegram account that holds your backup (your own '
+            'api_id/api_hash, phone number, login code, and 2FA '
+            'password if you have one).';
+  final warning = replacesExisting
+      ? 'Warning: restoring replaces the current vault — its PIN and '
+            'every file locked in it — with the files from the '
+            'backup. This cannot be undone. If the backup or the '
+            'recovery key is wrong, nothing changes.'
+      : 'The restored backup becomes your vault on this phone. If '
+            'the backup or the recovery key is wrong, nothing '
+            'changes.';
+  return '$step1\n'
+      '2. Tap "Restore from Telegram" in Settings → Telegram '
+      'backup.\n'
+      '3. Enter your 24-word recovery key, then set a PIN for this '
+      'phone.\n'
+      '4. Aaral downloads the latest complete backup from your '
+      'private "Aaral Backup" channel and restores it.\n\n'
+      '$warning';
+}
+
+/// The pre-restore instruction dialog. Returns true only when the
+/// user taps the confirm button ([confirmLabel] is "Continue", or
+/// "Connect Telegram" when login still has to happen first).
+Future<bool> showTelegramRestoreStepsDialog(
+  BuildContext context, {
+  required bool connected,
+  required bool replacesExisting,
+}) async {
+  final yes = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      icon: const Icon(
+        Icons.cloud_download_outlined,
+        color: _kAccent,
+        size: 34,
+      ),
+      title: const Text('Restore from Telegram'),
+      content: SingleChildScrollView(
+        child: Text(
+          telegramRestoreStepsText(
+            connected: connected,
+            replacesExisting: replacesExisting,
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text(connected ? 'Continue' : 'Connect Telegram'),
+        ),
+      ],
+    ),
+  );
+  return yes ?? false;
+}
+
+/// Marks its subtree as a sensitive screen (PIN entry, recovery key):
+/// while any guard is mounted, the native side keeps FLAG_SECURE on
+/// even if the user turned screenshot blocking off. Guards nest by
+/// counting; releasing is delayed briefly so a route pop animation
+/// (or a PinPad remount on PIN reset) never flashes an unblocked
+/// frame of the sensitive screen.
+class SensitiveScreenGuard extends StatefulWidget {
+  final Widget child;
+  const SensitiveScreenGuard({super.key, required this.child});
+
+  /// Test seam: replaces the native report. Null in production.
+  static Future<void> Function(bool sensitive)? debugReporter;
+
+  static int _depth = 0;
+  static bool _reported = false;
+  static Timer? _releaseTimer;
+
+  static void _report(bool sensitive) {
+    final reporter = debugReporter;
+    if (reporter != null) {
+      reporter(sensitive);
+    } else {
+      VaultChannel.reportSensitiveScreen(sensitive);
+    }
+  }
+
+  static void _acquire() {
+    _depth++;
+    _releaseTimer?.cancel();
+    _releaseTimer = null;
+    if (!_reported) {
+      _reported = true;
+      _report(true);
+    }
+  }
+
+  static void _release() {
+    _depth--;
+    if (_depth > 0) return;
+    _releaseTimer?.cancel();
+    _releaseTimer = Timer(const Duration(milliseconds: 450), () {
+      _releaseTimer = null;
+      if (_depth == 0 && _reported) {
+        _reported = false;
+        _report(false);
+      }
+    });
+  }
+
+  /// Test-only reset of the static guard state.
+  static void debugReset() {
+    _releaseTimer?.cancel();
+    _releaseTimer = null;
+    _depth = 0;
+    _reported = false;
+  }
+
+  @override
+  State<SensitiveScreenGuard> createState() => _SensitiveScreenGuardState();
+}
+
+class _SensitiveScreenGuardState extends State<SensitiveScreenGuard> {
+  @override
+  void initState() {
+    super.initState();
+    SensitiveScreenGuard._acquire();
+  }
+
+  @override
+  void dispose() {
+    SensitiveScreenGuard._release();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 // ---------------------------------------------------------------------------
@@ -2245,6 +2453,18 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       return;
     }
     if (choice == 'telegram') {
+      var connected = false;
+      try {
+        final st = await _vault.telegramStatus();
+        connected = st['connected'] == true;
+      } catch (_) {}
+      if (!mounted) return;
+      final go = await showTelegramRestoreStepsDialog(
+        context,
+        connected: connected,
+        replacesExisting: false,
+      );
+      if (!go || !mounted) return;
       await _restoreFromTelegramFirstRun();
       return;
     }
@@ -3627,128 +3847,134 @@ class _PinPadState extends State<PinPad> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final hasError = widget.errorText != null;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const SizedBox(height: 28),
-        Text(
-          widget.title,
-          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 20),
-        AnimatedBuilder(
-          animation: _shake,
-          builder: (context, child) {
-            final t = _shake.value;
-            final dx = math.sin(t * math.pi * 4) * 11 * (1 - t);
-            return Transform.translate(offset: Offset(dx, 0), child: child);
-          },
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: List.generate(6, (i) {
-              final filled = i < _entered.length;
-              return AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutBack,
-                margin: const EdgeInsets.symmetric(horizontal: 8),
-                width: filled ? 17 : 14,
-                height: filled ? 17 : 14,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: filled
-                      ? (hasError ? _kDanger : _kAccent)
-                      : Colors.transparent,
-                  border: Border.all(
-                    color: hasError ? _kDanger : (filled ? _kAccent : _kMuted),
-                    width: 1.6,
-                  ),
-                  boxShadow: filled && !hasError
-                      ? [
-                          BoxShadow(
-                            color: _kAccent.withValues(alpha: 0.45),
-                            blurRadius: 10,
-                          ),
-                        ]
-                      : null,
-                ),
-              );
-            }),
+    // PIN entry always blocks screenshots, even when the Settings
+    // switch is off (v0.6.2).
+    return SensitiveScreenGuard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 28),
+          Text(
+            widget.title,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
           ),
-        ),
-        SizedBox(
-          height: 44,
-          child: Center(
-            child: widget.busy
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2.4),
-                  )
-                : widget.errorText == null
-                ? null
-                : Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Text(
-                      widget.errorText!,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: _kDanger,
-                        fontSize: 13.5,
-                        height: 1.35,
-                      ),
-                    ),
-                  ),
-          ),
-        ),
-        for (final row in const [
-          ['1', '2', '3'],
-          ['4', '5', '6'],
-          ['7', '8', '9'],
-        ])
-          Padding(
-            padding: const EdgeInsets.only(bottom: 14),
+          const SizedBox(height: 20),
+          AnimatedBuilder(
+            animation: _shake,
+            builder: (context, child) {
+              final t = _shake.value;
+              final dx = math.sin(t * math.pi * 4) * 11 * (1 - t);
+              return Transform.translate(offset: Offset(dx, 0), child: child);
+            },
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                for (final d in row) ...[
-                  _PinKey(
-                    label: bnNum(d),
-                    enabled: widget.enabled,
-                    onTap: () => _tap(d),
+              children: List.generate(6, (i) {
+                final filled = i < _entered.length;
+                return AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutBack,
+                  margin: const EdgeInsets.symmetric(horizontal: 8),
+                  width: filled ? 17 : 14,
+                  height: filled ? 17 : 14,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: filled
+                        ? (hasError ? _kDanger : _kAccent)
+                        : Colors.transparent,
+                    border: Border.all(
+                      color: hasError
+                          ? _kDanger
+                          : (filled ? _kAccent : _kMuted),
+                      width: 1.6,
+                    ),
+                    boxShadow: filled && !hasError
+                        ? [
+                            BoxShadow(
+                              color: _kAccent.withValues(alpha: 0.45),
+                              blurRadius: 10,
+                            ),
+                          ]
+                        : null,
                   ),
-                  if (d != row.last) const SizedBox(width: 22),
-                ],
-              ],
+                );
+              }),
             ),
           ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (widget.showFingerprintSlot)
+          SizedBox(
+            height: 44,
+            child: Center(
+              child: widget.busy
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2.4),
+                    )
+                  : widget.errorText == null
+                  ? null
+                  : Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Text(
+                        widget.errorText!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: _kDanger,
+                          fontSize: 13.5,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+          for (final row in const [
+            ['1', '2', '3'],
+            ['4', '5', '6'],
+            ['7', '8', '9'],
+          ])
+            Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  for (final d in row) ...[
+                    _PinKey(
+                      label: bnNum(d),
+                      enabled: widget.enabled,
+                      onTap: () => _tap(d),
+                    ),
+                    if (d != row.last) const SizedBox(width: 22),
+                  ],
+                ],
+              ),
+            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (widget.showFingerprintSlot)
+                _PinKey(
+                  icon: Icons.fingerprint_rounded,
+                  iconColor: _kAccent,
+                  enabled: widget.onFingerprint != null,
+                  onTap: widget.onFingerprint,
+                )
+              else
+                const SizedBox(width: 74, height: 74),
+              const SizedBox(width: 22),
               _PinKey(
-                icon: Icons.fingerprint_rounded,
-                iconColor: _kAccent,
-                enabled: widget.onFingerprint != null,
-                onTap: widget.onFingerprint,
-              )
-            else
-              const SizedBox(width: 74, height: 74),
-            const SizedBox(width: 22),
-            _PinKey(
-              label: bnNum('0'),
-              enabled: widget.enabled,
-              onTap: () => _tap('0'),
-            ),
-            const SizedBox(width: 22),
-            _PinKey(
-              icon: Icons.backspace_outlined,
-              enabled: widget.enabled && _entered.isNotEmpty,
-              onTap: _backspace,
-            ),
-          ],
-        ),
-        const SizedBox(height: 18),
-      ],
+                label: bnNum('0'),
+                enabled: widget.enabled,
+                onTap: () => _tap('0'),
+              ),
+              const SizedBox(width: 22),
+              _PinKey(
+                icon: Icons.backspace_outlined,
+                enabled: widget.enabled && _entered.isNotEmpty,
+                onTap: _backspace,
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+        ],
+      ),
     );
   }
 }
@@ -4590,6 +4816,48 @@ class _SettingsTab extends StatelessWidget {
     await onSettingsChanged();
   }
 
+  /// "Block screenshots" switch (v0.6.2, real vault only — the tile
+  /// is hidden in the decoy). Turning it OFF needs the warning
+  /// dialog first; Cancel leaves it ON. Applies immediately.
+  Future<void> _toggleBlockScreenshots(BuildContext context, bool block) async {
+    if (!block) {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          icon: const Icon(
+            Icons.screenshot_monitor_outlined,
+            color: _kDanger,
+            size: 34,
+          ),
+          title: const Text('Allow screenshots?'),
+          content: const Text(screenshotOffWarningText),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Allow screenshots'),
+            ),
+          ],
+        ),
+      );
+      if (yes != true || !context.mounted) return;
+    }
+    await vault.setBlockScreenshots(block);
+    await onSettingsChanged();
+    if (!context.mounted) return;
+    showSnack(
+      context,
+      block
+          ? 'Screenshots are blocked again.'
+          : 'Screenshots are now allowed in the vault. PIN and '
+                'recovery key screens stay blocked.',
+      duration: const Duration(seconds: 6),
+    );
+  }
+
   Future<void> _toggleAutoDelete(BuildContext context, bool enable) async {
     if (!enable) {
       await vault.setAutoDeleteOriginals(false);
@@ -5061,9 +5329,11 @@ class _SettingsTab extends StatelessWidget {
     );
   }
 
-  Future<void> _telegramConnectFlow(BuildContext context) async {
+  /// Returns true when Telegram is connected at the end (so the
+  /// restore flow can continue straight to the recovery key).
+  Future<bool> _telegramConnectFlow(BuildContext context) async {
     var r = await vault.telegramStatus();
-    if (!context.mounted) return;
+    if (!context.mounted) return false;
     if (r['configured'] != true) {
       final apiId = await _telegramTextDialog(
         context,
@@ -5081,7 +5351,7 @@ class _SettingsTab extends StatelessWidget {
         hint: 'e.g. 12345678',
         keyboard: TextInputType.number,
       );
-      if (apiId == null || apiId.isEmpty || !context.mounted) return;
+      if (apiId == null || apiId.isEmpty || !context.mounted) return false;
       final apiHash = await _telegramTextDialog(
         context,
         title: 'Connect Telegram',
@@ -5089,14 +5359,14 @@ class _SettingsTab extends StatelessWidget {
         label: 'api_hash',
         obscure: true,
       );
-      if (apiHash == null || apiHash.isEmpty || !context.mounted) return;
+      if (apiHash == null || apiHash.isEmpty || !context.mounted) return false;
       showSnack(context, 'Connecting to Telegram...');
       r = await vault.telegramConnect(apiId: apiId, apiHash: apiHash);
-      if (!context.mounted) return;
+      if (!context.mounted) return false;
     } else {
       showSnack(context, 'Connecting to Telegram...');
       r = await vault.telegramConnect();
-      if (!context.mounted) return;
+      if (!context.mounted) return false;
     }
     // Walk the login stages until ready or cancelled.
     while (true) {
@@ -5120,7 +5390,7 @@ class _SettingsTab extends StatelessWidget {
             duration: const Duration(seconds: 7),
           );
         }
-        return;
+        return true;
       }
       if (status == 'waitPhone') {
         final phone = await _telegramTextDialog(
@@ -5135,7 +5405,7 @@ class _SettingsTab extends StatelessWidget {
         );
         if (phone == null || phone.isEmpty || !context.mounted) {
           await onSettingsChanged();
-          return;
+          return false;
         }
         r = await vault.telegramSubmitPhone(phone);
       } else if (status == 'waitCode') {
@@ -5148,7 +5418,7 @@ class _SettingsTab extends StatelessWidget {
         );
         if (code == null || code.isEmpty || !context.mounted) {
           await onSettingsChanged();
-          return;
+          return false;
         }
         r = await vault.telegramSubmitCode(code);
       } else if (status == 'waitPassword') {
@@ -5163,7 +5433,7 @@ class _SettingsTab extends StatelessWidget {
         );
         if (password == null || password.isEmpty || !context.mounted) {
           await onSettingsChanged();
-          return;
+          return false;
         }
         r = await vault.telegramSubmitPassword(password);
       } else {
@@ -5175,9 +5445,9 @@ class _SettingsTab extends StatelessWidget {
             duration: const Duration(seconds: 6),
           );
         }
-        return;
+        return false;
       }
-      if (!context.mounted) return;
+      if (!context.mounted) return false;
       // A stage that did not move means the input was rejected;
       // the native side carries the reason in 'error'.
       final error = r['error'] as String?;
@@ -5209,7 +5479,32 @@ class _SettingsTab extends StatelessWidget {
     );
   }
 
+  /// Restore entry point (v0.6.2): always reachable from the
+  /// Telegram backup section, connected or not. Shows the steps
+  /// first; when Telegram is not connected yet, confirming goes
+  /// through the connect/login flow and then continues to the
+  /// recovery key. Restore logic itself is unchanged (latest
+  /// complete set, recovery key required, atomic replace).
   Future<void> _telegramRestoreFlow(BuildContext context) async {
+    var connected = settings.telegramConnected;
+    try {
+      final st = await vault.telegramStatus();
+      connected = st['connected'] == true;
+    } catch (_) {
+      // Keep the settings value; the native restore still refuses
+      // plainly if Telegram is not actually connected.
+    }
+    if (!context.mounted) return;
+    final go = await showTelegramRestoreStepsDialog(
+      context,
+      connected: connected,
+      replacesExisting: true,
+    );
+    if (!go || !context.mounted) return;
+    if (!connected) {
+      final ok = await _telegramConnectFlow(context);
+      if (!ok || !context.mounted) return;
+    }
     final phrase = await Navigator.push<String>(
       context,
       MaterialPageRoute(
@@ -5777,6 +6072,23 @@ class _SettingsTab extends StatelessWidget {
                 onChanged: (v) => _toggleBiometric(context, v),
               ),
             ],
+            if (!settings.decoy) ...[
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              SwitchListTile(
+                secondary: const Icon(Icons.screenshot_monitor_outlined),
+                title: const Text('Block screenshots'),
+                subtitle: Text(
+                  settings.blockScreenshots
+                      ? 'On — screenshots, screen recording and the '
+                            'Recent Apps preview are blocked'
+                      : 'Off — screenshots are allowed in the vault. '
+                            'PIN and recovery key screens always stay '
+                            'blocked.',
+                ),
+                value: settings.blockScreenshots,
+                onChanged: (v) => _toggleBlockScreenshots(context, v),
+              ),
+            ],
             if (settings.autoDeleteSupported) ...[
               const Divider(height: 1, indent: 16, endIndent: 16),
               SwitchListTile(
@@ -6037,6 +6349,32 @@ class _SettingsTab extends StatelessWidget {
                   onContinueLogin: () => _telegramConnectFlow(context),
                   onSettingsChanged: onSettingsChanged,
                 ),
+              // Restore is always visible here (v0.6.2) — connected
+              // or not — so it can actually be found. When Telegram
+              // is not connected, tapping explains the steps and
+              // goes through the connect/login flow first.
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              ListTile(
+                leading: const Icon(
+                  Icons.cloud_download_outlined,
+                  color: _kAccent,
+                ),
+                title: const Text(
+                  'Restore from Telegram',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: Text(
+                  settings.telegramConnected
+                      ? 'Replace this vault with your Telegram '
+                            'backup (recovery key required) — tap '
+                            'for the steps'
+                      : 'Connect Telegram to restore your backup — '
+                            'tap to connect first, then enter your '
+                            'recovery key',
+                ),
+                trailing: const Icon(Icons.chevron_right, color: _kMuted),
+                onTap: () => _telegramRestoreFlow(context),
+              ),
               if (settings.telegramConfigured &&
                   !settings.telegramConnected) ...[
                 const Divider(height: 1, indent: 16, endIndent: 16),
@@ -6072,17 +6410,6 @@ class _SettingsTab extends StatelessWidget {
                   ),
                   trailing: const Icon(Icons.chevron_right, color: _kMuted),
                   onTap: () => _telegramBackupFlow(context),
-                ),
-                const Divider(height: 1, indent: 16, endIndent: 16),
-                ListTile(
-                  leading: const Icon(Icons.cloud_download_outlined),
-                  title: const Text('Restore from Telegram'),
-                  subtitle: const Text(
-                    'Replace this vault with the Telegram backup '
-                    '(recovery key required)',
-                  ),
-                  trailing: const Icon(Icons.chevron_right, color: _kMuted),
-                  onTap: () => _telegramRestoreFlow(context),
                 ),
                 const Divider(height: 1, indent: 16, endIndent: 16),
                 ListTile(
@@ -9319,50 +9646,56 @@ class _PhraseEntryScreenState extends State<PhraseEntryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
-      body: _GradientBackground(
-        child: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Center(child: _LogoMark(size: 68)),
-                const SizedBox(height: 16),
-                Text(
-                  widget.subtitle,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: _kMuted,
-                    fontSize: 14,
-                    height: 1.45,
-                  ),
-                ),
-                const SizedBox(height: 22),
-                TextField(
-                  controller: _controller,
-                  minLines: 4,
-                  maxLines: 6,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  textCapitalization: TextCapitalization.none,
-                  onChanged: (_) => setState(() => _error = null),
-                  decoration: InputDecoration(
-                    hintText: 'word1 word2 word3 ... word24',
-                    errorText: _error,
-                    helperText: '$_wordCount / 24 words',
-                    filled: true,
-                    fillColor: _kSurface,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      borderSide: const BorderSide(color: _kBorder),
+    // Recovery-key entry always blocks screenshots (v0.6.2).
+    return SensitiveScreenGuard(
+      child: Scaffold(
+        appBar: AppBar(title: Text(widget.title)),
+        body: _GradientBackground(
+          child: SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Center(child: _LogoMark(size: 68)),
+                  const SizedBox(height: 16),
+                  Text(
+                    widget.subtitle,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: _kMuted,
+                      fontSize: 14,
+                      height: 1.45,
                     ),
                   ),
-                ),
-                const SizedBox(height: 18),
-                FilledButton(onPressed: _submit, child: const Text('Continue')),
-              ],
+                  const SizedBox(height: 22),
+                  TextField(
+                    controller: _controller,
+                    minLines: 4,
+                    maxLines: 6,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    textCapitalization: TextCapitalization.none,
+                    onChanged: (_) => setState(() => _error = null),
+                    decoration: InputDecoration(
+                      hintText: 'word1 word2 word3 ... word24',
+                      errorText: _error,
+                      helperText: '$_wordCount / 24 words',
+                      filled: true,
+                      fillColor: _kSurface,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: const BorderSide(color: _kBorder),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  FilledButton(
+                    onPressed: _submit,
+                    child: const Text('Continue'),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -9372,8 +9705,9 @@ class _PhraseEntryScreenState extends State<PhraseEntryScreen> {
 }
 
 /// Shows a fresh 24-word recovery key, then verifies a few words before
-/// storing the recovery slot. Screenshots are blocked app-wide
-/// (FLAG_SECURE).
+/// storing the recovery slot. This screen always blocks screenshots
+/// (FLAG_SECURE via SensitiveScreenGuard), even when the Settings
+/// "Block screenshots" switch is off.
 class RecoverySetupScreen extends StatefulWidget {
   final VaultChannel vault;
   const RecoverySetupScreen({super.key, required this.vault});
@@ -9465,144 +9799,148 @@ class _RecoverySetupScreenState extends State<RecoverySetupScreen> {
   @override
   Widget build(BuildContext context) {
     final words = _words;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Recovery key')),
-      body: _GradientBackground(
-        child: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Icon(Icons.key_outlined, color: _kAccent, size: 40),
-                const SizedBox(height: 14),
-                const Text(
-                  'Write these 24 words down, in order, and keep the '
-                  'paper somewhere safe and offline.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 15.5, height: 1.45),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Anyone who has these words can open your vault and '
-                  'your backups. Never photograph them or store them in '
-                  'the phone. If you lose both your PIN and these words, '
-                  'your files cannot be recovered — by anyone.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: _kMuted,
-                    fontSize: 13.5,
-                    height: 1.45,
+    // The 24 words on screen: always block screenshots (v0.6.2).
+    return SensitiveScreenGuard(
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Recovery key')),
+        body: _GradientBackground(
+          child: SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Icon(Icons.key_outlined, color: _kAccent, size: 40),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Write these 24 words down, in order, and keep the '
+                    'paper somewhere safe and offline.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 15.5, height: 1.45),
                   ),
-                ),
-                const SizedBox(height: 20),
-                if (words == null)
-                  const Center(child: CircularProgressIndicator())
-                else if (!_verifying) ...[
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (var i = 0; i < words.length; i++)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                color: _kSurface2,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: _kBorder),
-                              ),
-                              child: Text(
-                                '${i + 1}. ${words[i]}',
-                                style: const TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w600,
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Anyone who has these words can open your vault and '
+                    'your backups. Never photograph them or store them in '
+                    'the phone. If you lose both your PIN and these words, '
+                    'your files cannot be recovered — by anyone.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: _kMuted,
+                      fontSize: 13.5,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  if (words == null)
+                    const Center(child: CircularProgressIndicator())
+                  else if (!_verifying) ...[
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (var i = 0; i < words.length; i++)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _kSurface2,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: _kBorder),
+                                ),
+                                child: Text(
+                                  '${i + 1}. ${words[i]}',
+                                  style: const TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    value: _writtenDown,
-                    onChanged: (v) => setState(() => _writtenDown = v ?? false),
-                    title: const Text(
-                      'I have written the 24 words down and stored them '
-                      'safely',
-                      style: TextStyle(fontSize: 14.5),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  FilledButton(
-                    onPressed: _writtenDown
-                        ? () => setState(() => _verifying = true)
-                        : null,
-                    child: const Text('Verify my copy'),
-                  ),
-                ] else ...[
-                  const Text(
-                    'Type these words from your written copy to confirm '
-                    'it is correct:',
-                    style: TextStyle(fontSize: 14.5, height: 1.45),
-                  ),
-                  const SizedBox(height: 14),
-                  for (final i in _checkIndices) ...[
-                    TextField(
-                      controller: _checkControllers[i],
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      textCapitalization: TextCapitalization.none,
-                      decoration: InputDecoration(
-                        labelText: 'Word ${i + 1}',
-                        filled: true,
-                        fillColor: _kSurface,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: const BorderSide(color: _kBorder),
+                          ],
                         ),
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: _writtenDown,
+                      onChanged: (v) =>
+                          setState(() => _writtenDown = v ?? false),
+                      title: const Text(
+                        'I have written the 24 words down and stored them '
+                        'safely',
+                        style: TextStyle(fontSize: 14.5),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    FilledButton(
+                      onPressed: _writtenDown
+                          ? () => setState(() => _verifying = true)
+                          : null,
+                      child: const Text('Verify my copy'),
+                    ),
+                  ] else ...[
+                    const Text(
+                      'Type these words from your written copy to confirm '
+                      'it is correct:',
+                      style: TextStyle(fontSize: 14.5, height: 1.45),
+                    ),
+                    const SizedBox(height: 14),
+                    for (final i in _checkIndices) ...[
+                      TextField(
+                        controller: _checkControllers[i],
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        textCapitalization: TextCapitalization.none,
+                        decoration: InputDecoration(
+                          labelText: 'Word ${i + 1}',
+                          filled: true,
+                          fillColor: _kSurface,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: const BorderSide(color: _kBorder),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (_error != null) ...[
+                      Text(
+                        _error!,
+                        style: const TextStyle(color: _kDanger, fontSize: 14),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    FilledButton(
+                      onPressed: _busy ? null : _confirm,
+                      child: Text(_busy ? 'Saving...' : 'Confirm recovery key'),
+                    ),
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() {
+                              _verifying = false;
+                              _error = null;
+                            }),
+                      child: const Text('Show the words again'),
+                    ),
                   ],
-                  if (_error != null) ...[
+                  if (_error != null && !_verifying) ...[
+                    const SizedBox(height: 12),
                     Text(
                       _error!,
+                      textAlign: TextAlign.center,
                       style: const TextStyle(color: _kDanger, fontSize: 14),
                     ),
-                    const SizedBox(height: 12),
                   ],
-                  FilledButton(
-                    onPressed: _busy ? null : _confirm,
-                    child: Text(_busy ? 'Saving...' : 'Confirm recovery key'),
-                  ),
-                  TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () => setState(() {
-                            _verifying = false;
-                            _error = null;
-                          }),
-                    child: const Text('Show the words again'),
-                  ),
                 ],
-                if (_error != null && !_verifying) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    _error!,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: _kDanger, fontSize: 14),
-                  ),
-                ],
-              ],
+              ),
             ),
           ),
         ),
