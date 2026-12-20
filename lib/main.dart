@@ -458,9 +458,47 @@ class ImportResult {
   final int imported;
   final int failed;
 
-  /// deleted | partial | declined | unsupported | none
+  /// deleted | partial | kept | declined | unsupported | none
   final String deleteStatus;
   const ImportResult(this.imported, this.failed, this.deleteStatus);
+}
+
+/// Honest end-of-animation label + success flag for a lock batch
+/// (v0.6.5). "Locked safely" alone is only claimed when the
+/// originals really are gone; when originals remain in the
+/// gallery / file manager the label says so plainly instead of
+/// implying the files now exist only inside the vault.
+(String, bool) lockCompletion(ImportResult r) {
+  if (r.imported <= 0) return ('Could not lock', false);
+  final failedSuffix = r.failed > 0
+      ? ' (${r.failed} could not be locked)'
+      : '';
+  return switch (r.deleteStatus) {
+    'deleted' => (
+      'Locked safely — originals deleted$failedSuffix',
+      r.failed == 0,
+    ),
+    'partial' => (
+      'Locked in vault — some originals still in gallery / Files'
+          '$failedSuffix',
+      false,
+    ),
+    'kept' => (
+      'Locked in vault — originals kept in gallery / Files$failedSuffix',
+      false,
+    ),
+    'declined' => (
+      'Locked in vault — originals still in gallery / Files'
+          '$failedSuffix',
+      false,
+    ),
+    'unsupported' => (
+      'Locked in vault — delete originals yourself from Files'
+          '$failedSuffix',
+      false,
+    ),
+    _ => ('Locked safely in the vault$failedSuffix', r.failed == 0),
+  };
 }
 
 class UnlockResult {
@@ -550,11 +588,18 @@ class VaultChannel {
         );
       }
       if (call.method == 'confirmDeleteOriginals') {
-        // The encrypted copies are verified; Android is about to show
-        // its own "Allow delete?" popup. Explain first, in plain
+        // The encrypted copies are verified. Mode "consent": Android
+        // is about to show its own "Allow delete?" popup. Mode
+        // "allFiles" (v0.6.5, documents): All files access is
+        // granted but auto-delete is off in Settings, so this dialog
+        // is the consent for using it. Explain first, in plain
         // English, and let the user keep the originals instead.
+        final args = call.arguments is Map
+            ? Map<String, dynamic>.from(call.arguments as Map)
+            : const <String, dynamic>{};
+        final allFiles = args['mode'] == 'allFiles';
         final context = _navigatorKey.currentContext;
-        if (context == null) return true;
+        if (context == null) return !allFiles;
         final yes = await showDialog<bool>(
           context: context,
           barrierDismissible: false,
@@ -565,10 +610,19 @@ class VaultChannel {
               size: 34,
             ),
             title: const Text('Permission needed to lock your files'),
-            content: const Text(
-              'Your files are encrypted and safely stored in the vault. '
-              'Please allow permission on the next screen so Aaral can '
-              'remove the originals from your gallery.',
+            content: Text(
+              allFiles
+                  ? 'Your files are encrypted and safely stored in the '
+                        'vault. Aaral has All files access on this phone, '
+                        'but auto-delete is off in Settings. Tap Continue '
+                        'to remove the originals from your gallery / '
+                        'Files now (Android may still ask once more for '
+                        'some files), or Keep originals to leave them '
+                        'where they are.'
+                  : 'Your files are encrypted and safely stored in the '
+                        'vault. Please allow permission on the next screen '
+                        'so Aaral can remove the originals from your '
+                        'gallery / Files.',
             ),
             actions: [
               TextButton(
@@ -1162,6 +1216,18 @@ class VaultChannel {
         'password': password,
       }, const Duration(seconds: 90));
 
+  /// Resends the login code (v0.6.4): via Telegram's next delivery
+  /// method when it offers one (e.g. SMS), otherwise by restarting
+  /// the login with the same number. The reply carries the new
+  /// codeType/codeNextType/codeTimeoutSec.
+  Future<Map<String, dynamic>> telegramResendCode() =>
+      _telegramCall('telegramResendCode', null, const Duration(seconds: 90));
+
+  /// Cancels an unfinished login (wrong number) and returns to the
+  /// phone-number step, keeping the saved api_id/api_hash.
+  Future<Map<String, dynamic>> telegramRestartLogin() =>
+      _telegramCall('telegramRestartLogin', null, const Duration(seconds: 90));
+
   Future<Map<String, dynamic>> telegramDisconnect() =>
       _telegramCall('telegramDisconnect');
 
@@ -1354,7 +1420,15 @@ bool telegramStageNeedsLogin(String? stage) =>
 
 /// Plain-English live connection state for the Telegram section,
 /// from the native auth stage. [stage] null means still checking.
-String telegramStageMessage(String? stage, {String? error, String? name}) {
+/// [codeType]/[codePhone] (v0.6.4) say where the waiting login
+/// code was actually sent.
+String telegramStageMessage(
+  String? stage, {
+  String? error,
+  String? name,
+  String? codeType,
+  String? codePhone,
+}) {
   return switch (stage) {
     null || 'starting' || 'closed' => 'Checking Telegram connection…',
     'ready' =>
@@ -1365,8 +1439,9 @@ String telegramStageMessage(String? stage, {String? error, String? name}) {
       'Login not finished: your api_id/api_hash are saved, but you '
           'still need to log in with your phone number.',
     'waitCode' =>
-      'Login not finished: Telegram is waiting for the login code '
-          'it sent you.',
+      'Login not finished: Telegram is waiting for the login code. '
+          '${telegramCodeDeliveryMessage(type: codeType, phone: codePhone)} '
+          'Tap Continue login to enter it or resend it.',
     'waitPassword' =>
       'Login not finished: Telegram is waiting for your '
           'two-step verification (2FA) password.',
@@ -1384,6 +1459,110 @@ String telegramStageMessage(String? stage, {String? error, String? name}) {
           'Continue login.',
   };
 }
+
+// ---------------------------------------------------------------------------
+// Telegram login code clarity (v0.6.4). The native side now reports
+// TDLib's codeInfo: where the code was actually sent (type), the
+// next delivery method Telegram offers (nextType), and how long
+// before a resend is allowed (timeout). These pure helpers turn
+// that into plain English; the dialogs below use them.
+// ---------------------------------------------------------------------------
+
+/// "45 seconds" / "2 minutes 5 seconds" / "1 hour 3 minutes".
+String formatWaitDuration(int totalSeconds) {
+  final s = totalSeconds < 0 ? 0 : totalSeconds;
+  String unit(int n, String name) => '$n $name${n == 1 ? '' : 's'}';
+  if (s < 60) return unit(s, 'second');
+  if (s < 3600) {
+    final m = s ~/ 60;
+    final r = s % 60;
+    return r == 0
+        ? unit(m, 'minute')
+        : '${unit(m, 'minute')} ${unit(r, 'second')}';
+  }
+  final h = s ~/ 3600;
+  final m = (s % 3600) ~/ 60;
+  return m == 0 ? unit(h, 'hour') : '${unit(h, 'hour')} ${unit(m, 'minute')}';
+}
+
+/// Where Telegram actually sent the login code, from codeInfo.
+/// Never guesses: an unknown type says so and names every place
+/// worth checking.
+String telegramCodeDeliveryMessage({
+  String? type,
+  String? phone,
+  int length = 0,
+  String? extra,
+}) {
+  final number = phone?.trim();
+  final forNumber = (number == null || number.isEmpty) ? '' : ' for $number';
+  final digits = length > 0 ? '$length-digit ' : '';
+  final detail = extra?.trim();
+  return switch (type) {
+    'telegramMessage' =>
+      'Telegram sent a ${digits}login code$forNumber to the '
+          'official "Telegram" chat inside your Telegram app — '
+          'open Telegram and look for the chat named Telegram '
+          'with a blue checkmark. It is not an SMS, so it will '
+          'not appear in your Messages app.',
+    'sms' =>
+      'Telegram sent a ${digits}login code by SMS$forNumber. '
+          'Check the Messages app on that number; it can take a '
+          'minute to arrive.',
+    'call' =>
+      'Telegram is calling$forNumber and will read out a '
+          '${digits}login code. Answer the call and listen.',
+    'flashCall' =>
+      'Telegram will make a short flash call$forNumber'
+          '${detail == null || detail.isEmpty ? '' : ' from a number matching $detail'}. '
+          'The login code is the digits of that calling number '
+          'that Telegram asks for — do not answer, just note the '
+          'number.',
+    'missedCall' =>
+      'Telegram will make a missed call$forNumber'
+          '${detail == null || detail.isEmpty ? '' : ' from a number starting with $detail'}. '
+          'The login code is the last $digits digits of that '
+          'calling number — do not answer, just note the number.',
+    'fragment' =>
+      'Telegram sent a ${digits}login code$forNumber through '
+          'Fragment'
+          '${detail == null || detail.isEmpty ? '' : ' ($detail)'}. '
+          'Open that page to see the code.',
+    'firebase' =>
+      'Telegram is verifying$forNumber through Google Firebase. '
+          'The ${digits}login code should arrive by SMS or as a '
+          'notification on that number.',
+    'smsWord' =>
+      'Telegram sent the login code by SMS$forNumber. It is a '
+          'word'
+          '${detail == null || detail.isEmpty ? '' : ' starting with "$detail"'}. '
+          'Type the whole word.',
+    'smsPhrase' =>
+      'Telegram sent the login code by SMS$forNumber. It is a '
+          'phrase'
+          '${detail == null || detail.isEmpty ? '' : ' starting with "$detail"'}. '
+          'Type the whole phrase.',
+    _ =>
+      'Telegram sent a login code$forNumber. Check the official '
+          '"Telegram" chat in your Telegram app first, then SMS '
+          'on that number.',
+  };
+}
+
+/// Label for the resend button, naming the next delivery method
+/// Telegram offers (null = no other method; resending restarts
+/// the login with the same number).
+String telegramResendLabel(String? nextType) => switch (nextType) {
+  'sms' => 'Resend code via SMS',
+  'call' => 'Resend code by phone call',
+  'telegramMessage' => 'Resend code in Telegram app',
+  'flashCall' => 'Resend code by flash call',
+  'missedCall' => 'Resend code by missed call',
+  'fragment' => 'Resend code via Fragment',
+  'firebase' => 'Resend code',
+  'smsWord' || 'smsPhrase' => 'Resend code via SMS',
+  _ => 'Resend code',
+};
 
 /// Headline for the Google Drive backup tile.
 String driveAccountHeadline({required bool connected, String? email}) {
@@ -1439,6 +1618,474 @@ class TelegramAccountAvatar extends StatelessWidget {
     );
   }
 }
+
+// ---------------------------------------------------------------------------
+// Telegram login dialogs (v0.6.4). The code dialog says where the
+// code was sent, counts down to when Telegram allows a resend,
+// offers Resend (naming the next delivery method, e.g. SMS) and
+// "Wrong number? Start over"; wrong/expired/flood errors appear
+// inside the dialog instead of a snackbar behind it. The 2FA
+// dialog shows the password hint and recovery-email pattern.
+// Both pop with the native result map when the stage moves on,
+// or null when cancelled. Callbacks are injected so widget tests
+// can drive them without TDLib.
+// ---------------------------------------------------------------------------
+
+typedef TelegramLoginAction = Future<Map<String, dynamic>> Function(
+  String value,
+);
+typedef TelegramLoginStep = Future<Map<String, dynamic>> Function();
+
+Future<bool> _confirmStartOver(BuildContext context) async {
+  final yes = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Start over?'),
+      content: const Text(
+        'This cancels the unfinished Telegram login so you can '
+        'enter a different phone number. Your saved api_id and '
+        'api_hash stay saved, and nothing in your vault changes.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Keep going'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Start over'),
+        ),
+      ],
+    ),
+  );
+  return yes ?? false;
+}
+
+class TelegramCodeDialog extends StatefulWidget {
+  final Map<String, dynamic> info;
+  final TelegramLoginAction onSubmitCode;
+  final TelegramLoginStep onResend;
+  final TelegramLoginStep onStartOver;
+  const TelegramCodeDialog({
+    super.key,
+    required this.info,
+    required this.onSubmitCode,
+    required this.onResend,
+    required this.onStartOver,
+  });
+
+  @override
+  State<TelegramCodeDialog> createState() => _TelegramCodeDialogState();
+}
+
+class _TelegramCodeDialogState extends State<TelegramCodeDialog> {
+  final _controller = TextEditingController();
+  late Map<String, dynamic> _info;
+  String? _error;
+  String? _notice;
+  bool _busy = false;
+  int _remaining = 0;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _applyInfo(widget.info);
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _remaining > 0) setState(() => _remaining--);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _applyInfo(Map<String, dynamic> info) {
+    _info = info;
+    _remaining = (info['codeTimeoutSec'] as num?)?.toInt() ?? 0;
+    if (_remaining < 0) _remaining = 0;
+  }
+
+  String? get _nextType => _info['codeNextType'] as String?;
+
+  Future<void> _run(
+    Future<Map<String, dynamic>> Function() action, {
+    required bool isResend,
+  }) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      if (!isResend) _notice = null;
+    });
+    final r = await action();
+    if (!mounted) return;
+    final status = r['status'] as String? ?? 'error';
+    final error = (r['error'] as String?)?.trim();
+    if (status != 'waitCode') {
+      Navigator.pop(context, r);
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _applyInfo(r);
+      _error = (error == null || error.isEmpty)
+          ? (isResend
+                ? null
+                : 'That code was not accepted. Check the newest '
+                      'code and try again.')
+          : error;
+      _notice = isResend && _error == null
+          ? 'A new code was requested. '
+                '${telegramCodeDeliveryMessage(type: r['codeType'] as String?, phone: r['codePhone'] as String?, length: (r['codeLength'] as num?)?.toInt() ?? 0, extra: r['codeExtra'] as String?)} '
+                'Older codes no longer work.'
+          : _notice;
+      if (isResend) _controller.clear();
+    });
+  }
+
+  Future<void> _submit() async {
+    final code = _controller.text.trim();
+    if (code.isEmpty) {
+      setState(() => _error = 'Enter the login code first.');
+      return;
+    }
+    await _run(() => widget.onSubmitCode(code), isResend: false);
+  }
+
+  Future<void> _startOver() async {
+    if (!await _confirmStartOver(context) || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    final r = await widget.onStartOver();
+    if (!mounted) return;
+    final status = r['status'] as String? ?? 'error';
+    if (status == 'waitPhone' || status == 'ok') {
+      Navigator.pop(context, r);
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _applyInfo(r);
+      final error = (r['error'] as String?)?.trim();
+      _error = (error == null || error.isEmpty)
+          ? 'Could not start over. Try again.'
+          : error;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final delivery = telegramCodeDeliveryMessage(
+      type: _info['codeType'] as String?,
+      phone: _info['codePhone'] as String?,
+      length: (_info['codeLength'] as num?)?.toInt() ?? 0,
+      extra: _info['codeExtra'] as String?,
+    );
+    final canResend = !_busy && _remaining <= 0;
+    return AlertDialog(
+      title: const Text('Telegram login'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(delivery),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _controller,
+              enabled: !_busy,
+              keyboardType: TextInputType.number,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: 'Login code',
+                border: OutlineInputBorder(),
+              ),
+              onSubmitted: (_) {
+                if (!_busy) _submit();
+              },
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _error!,
+                style: const TextStyle(color: _kDanger, height: 1.35),
+              ),
+            ],
+            if (_notice != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _notice!,
+                style: const TextStyle(color: _kAccent, height: 1.35),
+              ),
+            ],
+            const SizedBox(height: 14),
+            Text(
+              _remaining > 0
+                  ? 'Did not get the code? Telegram allows '
+                        '${_nextType == null ? 'a new code' : 'the next code (${telegramResendLabel(_nextType).replaceFirst('Resend code', '').trim()})'} '
+                        'in ${formatWaitDuration(_remaining)}.'
+                  : _nextType == null
+                  ? 'Did not get the code? Tap Resend code to '
+                        'request a new one for the same number.'
+                  : 'Did not get the code? You can request it '
+                        'another way now.',
+              style: const TextStyle(color: _kMuted, height: 1.35),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: canResend
+                      ? () => _run(widget.onResend, isResend: true)
+                      : null,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: Text(
+                    _remaining > 0
+                        ? 'Resend code in '
+                              '${formatWaitDuration(_remaining)}'
+                        : telegramResendLabel(_nextType),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _busy ? null : _startOver,
+                  child: const Text('Wrong number? Start over'),
+                ),
+              ],
+            ),
+            if (_busy) ...[
+              const SizedBox(height: 14),
+              const Row(
+                children: [
+                  SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 10),
+                  Expanded(child: Text('Talking to Telegram...')),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _submit,
+          child: const Text('Continue'),
+        ),
+      ],
+    );
+  }
+}
+
+class TelegramPasswordDialog extends StatefulWidget {
+  final Map<String, dynamic> info;
+  final TelegramLoginAction onSubmitPassword;
+  final TelegramLoginStep onStartOver;
+  const TelegramPasswordDialog({
+    super.key,
+    required this.info,
+    required this.onSubmitPassword,
+    required this.onStartOver,
+  });
+
+  @override
+  State<TelegramPasswordDialog> createState() => _TelegramPasswordDialogState();
+}
+
+class _TelegramPasswordDialogState extends State<TelegramPasswordDialog> {
+  final _controller = TextEditingController();
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final password = _controller.text;
+    if (password.isEmpty) {
+      setState(() => _error = 'Enter your 2FA password first.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final r = await widget.onSubmitPassword(password);
+    if (!mounted) return;
+    final status = r['status'] as String? ?? 'error';
+    if (status != 'waitPassword') {
+      Navigator.pop(context, r);
+      return;
+    }
+    setState(() {
+      _busy = false;
+      final error = (r['error'] as String?)?.trim();
+      _error = (error == null || error.isEmpty)
+          ? 'Wrong 2FA password. It is the two-step verification '
+                'password of your Telegram account, not your '
+                'Aaral PIN.'
+          : error;
+    });
+  }
+
+  Future<void> _startOver() async {
+    if (!await _confirmStartOver(context) || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final r = await widget.onStartOver();
+    if (!mounted) return;
+    final status = r['status'] as String? ?? 'error';
+    if (status == 'waitPhone' || status == 'ok') {
+      Navigator.pop(context, r);
+      return;
+    }
+    setState(() {
+      _busy = false;
+      final error = (r['error'] as String?)?.trim();
+      _error = (error == null || error.isEmpty)
+          ? 'Could not start over. Try again.'
+          : error;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hint = (widget.info['passwordHint'] as String?)?.trim();
+    final recovery = (widget.info['passwordRecoveryPattern'] as String?)
+        ?.trim();
+    return AlertDialog(
+      title: const Text('Telegram login'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Your Telegram account has two-step verification. '
+              'Enter its 2FA password — this is not your Aaral PIN.',
+            ),
+            if (hint != null && hint.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Password hint: $hint',
+                style: const TextStyle(color: _kMuted, height: 1.35),
+              ),
+            ],
+            if (recovery != null && recovery.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Forgot it? Telegram can email a recovery code '
+                'to $recovery from the Telegram app\'s '
+                'two-step verification settings.',
+                style: const TextStyle(color: _kMuted, height: 1.35),
+              ),
+            ],
+            const SizedBox(height: 14),
+            TextField(
+              controller: _controller,
+              enabled: !_busy,
+              obscureText: true,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: '2FA password',
+                border: OutlineInputBorder(),
+              ),
+              onSubmitted: (_) {
+                if (!_busy) _submit();
+              },
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _error!,
+                style: const TextStyle(color: _kDanger, height: 1.35),
+              ),
+            ],
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: _busy ? null : _startOver,
+              child: const Text('Wrong account? Start over'),
+            ),
+            if (_busy) ...[
+              const SizedBox(height: 10),
+              const Row(
+                children: [
+                  SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 10),
+                  Expanded(child: Text('Talking to Telegram...')),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _submit,
+          child: const Text('Continue'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Shows the code dialog wired to the native Telegram login.
+Future<Map<String, dynamic>?> showTelegramCodeDialog(
+  BuildContext context,
+  VaultChannel vault,
+  Map<String, dynamic> info,
+) => showDialog<Map<String, dynamic>>(
+  context: context,
+  barrierDismissible: false,
+  builder: (_) => TelegramCodeDialog(
+    info: info,
+    onSubmitCode: vault.telegramSubmitCode,
+    onResend: vault.telegramResendCode,
+    onStartOver: vault.telegramRestartLogin,
+  ),
+);
+
+/// Shows the 2FA dialog wired to the native Telegram login.
+Future<Map<String, dynamic>?> showTelegramPasswordDialog(
+  BuildContext context,
+  VaultChannel vault,
+  Map<String, dynamic> info,
+) => showDialog<Map<String, dynamic>>(
+  context: context,
+  barrierDismissible: false,
+  builder: (_) => TelegramPasswordDialog(
+    info: info,
+    onSubmitPassword: vault.telegramSubmitPassword,
+    onStartOver: vault.telegramRestartLogin,
+  ),
+);
 
 // ---------------------------------------------------------------------------
 // Screenshot blocking (v0.6.2). Settings → "Block screenshots" is ON by
@@ -1722,7 +2369,7 @@ class _LockAnimationOverlayState extends State<_LockAnimationOverlay> {
     if (_completion != null) return _completion!.$1;
     if (_total == 0) return _locking ? 'Preparing…' : 'Unlocking…';
     if (_locking && _phase == 'delete') {
-      return 'Removing originals from your gallery…';
+      return 'Removing originals from your gallery / Files…';
     }
     if (_done >= _total) return 'Finishing…';
     return _locking
@@ -2639,8 +3286,9 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       String label, {
       bool obscure = false,
       TextInputType keyboard = TextInputType.text,
+      String initial = '',
     }) {
-      final controller = TextEditingController();
+      final controller = TextEditingController(text: initial);
       return showDialog<String>(
         context: context,
         builder: (context) => AlertDialog(
@@ -2714,6 +3362,7 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       );
     }
     if (!mounted) return;
+    var lastPhone = '';
     while (mounted && r['status'] != 'ok') {
       final status = r['status'] as String? ?? 'error';
       if (status == 'waitPhone') {
@@ -2722,39 +3371,28 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
           'Enter your Telegram phone number in international format.',
           'Phone number',
           keyboard: TextInputType.phone,
+          initial: lastPhone,
         );
         if (phone == null || phone.isEmpty || !mounted) return;
+        lastPhone = phone;
         r = await showProgressWhile(
           context,
           'Talking to Telegram...',
           () => _vault.telegramSubmitPhone(phone),
         );
       } else if (status == 'waitCode') {
-        final code = await ask(
-          'Telegram login',
-          'Enter the login code Telegram sent you.',
-          'Login code',
-          keyboard: TextInputType.number,
-        );
-        if (code == null || code.isEmpty || !mounted) return;
-        r = await showProgressWhile(
-          context,
-          'Talking to Telegram...',
-          () => _vault.telegramSubmitCode(code),
-        );
+        // v0.6.4: says where the code went, Resend with
+        // countdown, wrong-number start over, inline errors.
+        lastPhone = (r['codePhone'] as String?) ?? lastPhone;
+        final next = await showTelegramCodeDialog(context, _vault, r);
+        if (next == null || !mounted) return;
+        r = next;
+        continue;
       } else if (status == 'waitPassword') {
-        final password = await ask(
-          'Telegram login',
-          'Your account has two-step verification. Enter its password.',
-          '2FA password',
-          obscure: true,
-        );
-        if (password == null || password.isEmpty || !mounted) return;
-        r = await showProgressWhile(
-          context,
-          'Talking to Telegram...',
-          () => _vault.telegramSubmitPassword(password),
-        );
+        final next = await showTelegramPasswordDialog(context, _vault, r);
+        if (next == null || !mounted) return;
+        r = next;
+        continue;
       } else {
         showSnack(
           context,
@@ -2910,14 +3548,7 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
         op: 'lock',
         tiles: const [],
         task: () => _vault.pickAndImport(kind: kind, albumId: albumId),
-        completion: (r) => r.imported > 0
-            ? (
-                r.failed > 0
-                    ? '${r.imported} locked, ${r.failed} could not be locked'
-                    : 'Locked safely in the vault',
-                true,
-              )
-            : ('Could not lock', false),
+        completion: lockCompletion,
       );
       await _reportImport(result);
     } catch (_) {
@@ -2935,18 +3566,19 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       final extra = switch (result.deleteStatus) {
         'deleted' => ' Originals deleted from the gallery / Files.',
         'partial' =>
-          ' Some originals could not be deleted — delete them '
-              'yourself from the gallery / Files (including Trash).',
+          ' Some originals are still in your gallery / file manager '
+              '— please delete them yourself (including Trash).',
         'declined' =>
-          ' Originals are still in the gallery because deletion was '
-              'not allowed — delete them yourself (including Trash).',
+          ' The originals are still in your gallery / file manager '
+              'because deletion was not allowed — please delete them '
+              'yourself (including Trash).',
         'kept' =>
           ' You chose to keep the originals — they are still in your '
-              'gallery / Files.',
+              'gallery / file manager.',
         'unsupported' =>
-          ' The originals could not be deleted automatically — '
-              'please delete them yourself from the gallery / Files '
-              '(including Trash).',
+          ' The originals are still in your gallery / file manager '
+              'and could not be deleted automatically — please delete '
+              'them yourself (including Trash).',
         _ => '',
       };
       showSnack(context, '$base$extra', duration: const Duration(seconds: 6));
@@ -3267,14 +3899,7 @@ class _GalleryPickerScreenState extends State<GalleryPickerScreen> {
         ],
         task: () =>
             widget.vault.lockMedia(_selected.toList(), albumId: widget.albumId),
-        completion: (r) => r.imported > 0
-            ? (
-                r.failed > 0
-                    ? '${r.imported} locked, ${r.failed} could not be locked'
-                    : 'Locked safely in the vault',
-                true,
-              )
-            : ('Could not lock', false),
+        completion: lockCompletion,
       );
       if (!mounted) return;
       Navigator.pop(context, result);
@@ -4752,6 +5377,8 @@ class _TelegramStatusRowState extends State<_TelegramStatusRow> {
   String? _stage; // null = still checking
   String? _error;
   String? _name;
+  String? _codeType;
+  String? _codePhone;
 
   @override
   void initState() {
@@ -4804,6 +5431,8 @@ class _TelegramStatusRowState extends State<_TelegramStatusRow> {
       _stage = stage;
       _error = r['error'] as String?;
       _name = r['accountName'] as String?;
+      _codeType = r['codeType'] as String?;
+      _codePhone = r['codePhone'] as String?;
     });
     // Reload settings once if reality moved on (connected flag or
     // account identity), so the tile shows the true account. The
@@ -4851,7 +5480,13 @@ class _TelegramStatusRowState extends State<_TelegramStatusRow> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  telegramStageMessage(stage, error: _error, name: _name),
+                  telegramStageMessage(
+                    stage,
+                    error: _error,
+                    name: _name,
+                    codeType: _codeType,
+                    codePhone: _codePhone,
+                  ),
                   style: const TextStyle(color: _kMuted, height: 1.35),
                 ),
               ),
@@ -5445,8 +6080,9 @@ class _SettingsTab extends StatelessWidget {
     String hint = '',
     bool obscure = false,
     TextInputType keyboard = TextInputType.text,
+    String initial = '',
   }) {
-    final controller = TextEditingController();
+    final controller = TextEditingController(text: initial);
     return showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
@@ -5545,6 +6181,7 @@ class _SettingsTab extends StatelessWidget {
       }
     }
     // Walk the login stages until ready or cancelled.
+    var lastPhone = '';
     while (true) {
       final status = r['status'] as String? ?? 'error';
       if (status == 'ok') {
@@ -5578,52 +6215,37 @@ class _SettingsTab extends StatelessWidget {
           label: 'Phone number',
           hint: '+8801XXXXXXXXX',
           keyboard: TextInputType.phone,
+          initial: lastPhone,
         );
         if (phone == null || phone.isEmpty || !context.mounted) {
           await onSettingsChanged();
           return false;
         }
+        lastPhone = phone;
         r = await showProgressWhile(
           context,
           'Talking to Telegram...',
           () => vault.telegramSubmitPhone(phone),
         );
       } else if (status == 'waitCode') {
-        final code = await _telegramTextDialog(
-          context,
-          title: 'Telegram login',
-          body: 'Enter the login code Telegram sent you.',
-          label: 'Login code',
-          keyboard: TextInputType.number,
-        );
-        if (code == null || code.isEmpty || !context.mounted) {
+        // v0.6.4: says where the code went, Resend with
+        // countdown, wrong-number start over, inline errors.
+        lastPhone = (r['codePhone'] as String?) ?? lastPhone;
+        final next = await showTelegramCodeDialog(context, vault, r);
+        if (next == null || !context.mounted) {
           await onSettingsChanged();
           return false;
         }
-        r = await showProgressWhile(
-          context,
-          'Talking to Telegram...',
-          () => vault.telegramSubmitCode(code),
-        );
+        r = next;
+        continue;
       } else if (status == 'waitPassword') {
-        final password = await _telegramTextDialog(
-          context,
-          title: 'Telegram login',
-          body:
-              'Your account has two-step verification. Enter its '
-              'password.',
-          label: '2FA password',
-          obscure: true,
-        );
-        if (password == null || password.isEmpty || !context.mounted) {
+        final next = await showTelegramPasswordDialog(context, vault, r);
+        if (next == null || !context.mounted) {
           await onSettingsChanged();
           return false;
         }
-        r = await showProgressWhile(
-          context,
-          'Talking to Telegram...',
-          () => vault.telegramSubmitPassword(password),
-        );
+        r = next;
+        continue;
       } else {
         await onSettingsChanged();
         if (context.mounted) {

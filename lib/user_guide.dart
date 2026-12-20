@@ -174,10 +174,15 @@ const guideChaptersEn = <GuideChapter>[
         'once.\n'
         '3. Aaral encrypts each file into the vault and checks the '
         'encrypted copy carefully. Only then is the original removed '
-        'from your gallery, so the file exists only inside Aaral.\n'
-        '4. Android may ask "Allow delete?" — tap Allow, otherwise '
-        'the original stays in your gallery and Aaral will tell you '
-        'so. (See the Folder access chapter to avoid this popup.)\n'
+        'from your gallery / Files, so the file exists only inside '
+        'Aaral. This works for documents too, not only photos.\n'
+        '4. Aaral first explains, then Android may ask "Allow '
+        'delete?" — tap Continue, then Allow. If you tap Keep '
+        'originals, or your phone will not let Aaral delete a '
+        'document, the original stays in your file manager and '
+        'Aaral tells you plainly to delete it yourself (including '
+        'Trash). (See the Folder access chapter to avoid this '
+        'popup.)\n'
         '5. If locking fails for any reason, your original file is '
         'never touched.',
   ),
@@ -272,7 +277,14 @@ const guideChaptersEn = <GuideChapter>[
         'tools), then log in with your phone number, the code '
         'Telegram sends, and your 2FA password if you have one. '
         'The same encrypted backup goes to a private "Aaral Backup" '
-        'channel in your own Telegram account. Telegram cannot read '
+        'channel in your own Telegram account. The login screen '
+        'says exactly where Telegram sent the code (the official '
+        'Telegram chat in the Telegram app, SMS, or a call); if it '
+        'does not arrive, Resend code counts down to when Telegram '
+        'allows another code and then offers the next way, such as '
+        'SMS, and "Wrong number? Start over" lets you correct the '
+        'number without losing your saved api_id/api_hash. '
+        'Telegram cannot read '
         'it — only your recovery key can open it. But be careful: '
         'if you lose the Telegram account or it is banned, this '
         'backup is lost with it, so keep the recovery key and, '
@@ -317,8 +329,10 @@ const guideChaptersEn = <GuideChapter>[
         '2. Auto-delete originals (no popup): a switch in Settings. It '
         'needs Android\'s powerful "All files access" permission. '
         'Aaral only uses it to delete originals you lock, after the '
-        'encrypted copy is verified. Folder access is the gentler '
-        'choice for most people.',
+        'encrypted copy is verified. If All files access is granted '
+        'but this switch is off, Aaral asks you first every time — '
+        'it never uses the permission silently. Folder access is '
+        'the gentler choice for most people.',
   ),
   GuideChapter(
     'Fingerprint & auto-lock',
@@ -409,12 +423,15 @@ const guideChaptersBn = <GuideChapter>[
         'ফাইল বাছা যায়।\n'
         '৩. আড়াল প্রতিটি ফাইল এনক্রিপ্ট করে ভল্টে রাখে এবং '
         'এনক্রিপ্ট করা কপিটি ভালোভাবে যাচাই করে। তারপরই '
-        'গ্যালারি থেকে আসল ফাইলটি মুছে ফেলা হয়, যাতে ফাইলটি '
-        'শুধু আড়ালের ভেতরেই থাকে।\n'
-        '৪. Android "Allow delete?" জিজ্ঞেস করতে পারে — Allow '
-        'চাপুন, নইলে আসল ফাইলটি গ্যালারিতেই থেকে যাবে এবং '
-        'আড়াল আপনাকে তা জানিয়ে দেবে। (এই পপআপ এড়াতে Folder '
-        'access অধ্যায়টি দেখুন।)\n'
+        'গ্যালারি / Files থেকে আসল ফাইলটি মুছে ফেলা হয়, যাতে '
+        'ফাইলটি শুধু আড়ালের ভেতরেই থাকে। এটি ছবির মতো '
+        'ডকুমেন্টের ক্ষেত্রেও কাজ করে।\n'
+        '৪. আড়াল আগে বুঝিয়ে বলবে, তারপর Android "Allow '
+        'delete?" জিজ্ঞেস করতে পারে — Continue, তারপর Allow '
+        'চাপুন। Keep originals চাপলে, বা ফোন ডকুমেন্ট মুছতে না '
+        'দিলে, আসল ফাইলটি file manager-এই থেকে যাবে এবং আড়াল '
+        'স্পষ্ট করে বলবে নিজে মুছে ফেলতে (Trash-সহ)। (এই পপআপ '
+        'এড়াতে Folder access অধ্যায়টি দেখুন।)\n'
         '৫. কোনো কারণে লক করা ব্যর্থ হলে আপনার আসল ফাইলে হাত '
         'দেওয়া হয় না।',
   ),
@@ -510,7 +527,13 @@ const guideChaptersBn = <GuideChapter>[
         'যেটা connect করবেন সেটাতেই নিজে থেকে ব্যাকআপ যাবে। প্রথমে '
         'my.telegram.org (API development tools) থেকে নিজের api_id '
         'ও api_hash বসাতে হবে, তারপর ফোন নম্বর, Telegram-এর পাঠানো '
-        'কোড, আর 2FA থাকলে পাসওয়ার্ড দিয়ে লগইন করতে হবে। একই '
+        'কোড, আর 2FA থাকলে পাসওয়ার্ড দিয়ে লগইন করতে হবে। কোড '
+        'দেওয়ার স্ক্রিনে স্পষ্ট লেখা থাকবে কোড কোথায় পাঠানো হয়েছে '
+        '(Telegram অ্যাপের অফিসিয়াল Telegram চ্যাটে, SMS-এ, নাকি '
+        'কলে); কোড না এলে Resend code বোতামে countdown দেখাবে কতক্ষণ '
+        'পর আবার পাঠানো যাবে, তারপর SMS-এর মতো পরের পদ্ধতিতে '
+        'পাঠানো যাবে, আর নম্বর ভুল হলে "Wrong number? Start over" '
+        'চেপে api_id/api_hash না হারিয়েই নম্বর ঠিক করা যাবে। একই '
         'এনক্রিপ্ট করা ব্যাকআপ আপনার নিজের Telegram অ্যাকাউন্টের '
         'private "Aaral Backup" channel-এ যাবে। Telegram এটি পড়তে '
         'পারে না — শুধু recovery key দিয়ে খোলা যায়। তবে সাবধান: '
@@ -557,8 +580,10 @@ const guideChaptersBn = <GuideChapter>[
         'সুইচ। এর জন্য Android-এর শক্তিশালী "All files access" '
         'অনুমতি লাগে। আড়াল এটি শুধু আপনার লক করা ফাইলের আসল '
         'কপি মোছার কাজেই ব্যবহার করে, এনক্রিপ্ট করা কপি যাচাই '
-        'হওয়ার পর। বেশিরভাগ মানুষের জন্য Folder access-ই নরম ও '
-        'ভালো পছন্দ।',
+        'হওয়ার পর। All files access দেওয়া থাকলেও সুইচ বন্ধ '
+        'থাকলে আড়াল প্রতিবার আগে আপনার কাছে জানতে চাইবে — '
+        'চুপচাপ এই অনুমতি ব্যবহার করবে না। বেশিরভাগ মানুষের '
+        'জন্য Folder access-ই নরম ও ভালো পছন্দ।',
   ),
   GuideChapter(
     'Fingerprint ও Auto-lock',

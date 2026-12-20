@@ -230,4 +230,42 @@ class Phase6Test {
         assertTrue(TelegramBackupLogic.friendlyAuthError(
             "API_ID_INVALID").contains("my.telegram.org"))
     }
+
+    // v0.6.4: login-code clarity — expired/wrong/flood errors in
+    // plain English with the wait spelled out, and the resend
+    // countdown derived from codeInfo.timeout.
+    @Test
+    fun friendlyAuthErrorsCodeAndFlood() {
+        val flood = TelegramBackupLogic.friendlyAuthError(
+            "[420] FLOOD_WAIT_125")
+        assertTrue(flood.contains("2 minutes 5 seconds"))
+        assertFalse(flood.contains("[420]"))
+        assertTrue(TelegramBackupLogic.friendlyAuthError(
+            "PHONE_CODE_EXPIRED").contains("expired"))
+        assertTrue(TelegramBackupLogic.friendlyAuthError(
+            "PHONE_CODE_EXPIRED").contains("Resend code"))
+        assertTrue(TelegramBackupLogic.friendlyAuthError(
+            "PHONE_NUMBER_FLOOD").contains("Too many"))
+        assertTrue(TelegramBackupLogic.friendlyAuthError(
+            "PASSWORD_HASH_INVALID").contains("not your Aaral PIN"))
+        assertEquals("45 seconds",
+            TelegramBackupLogic.humanWait(45))
+        assertEquals("1 minute", TelegramBackupLogic.humanWait(60))
+        assertEquals("1 hour 3 minutes",
+            TelegramBackupLogic.humanWait(3780))
+    }
+
+    @Test
+    fun resendRemainingCountsDownFromTimeout() {
+        assertEquals(90,
+            TelegramBackupLogic.resendRemainingSec(90, 0))
+        assertEquals(60,
+            TelegramBackupLogic.resendRemainingSec(90, 30_000))
+        assertEquals(0,
+            TelegramBackupLogic.resendRemainingSec(90, 95_000))
+        assertEquals(0,
+            TelegramBackupLogic.resendRemainingSec(0, 0))
+        assertEquals(0,
+            TelegramBackupLogic.resendRemainingSec(-5, 0))
+    }
 }

@@ -12,10 +12,67 @@ colour, no text, readable at small sizes; used for the adaptive
 launcher icon (with monochrome themed-icon support), legacy mipmaps,
 and the in-app logo mark.
 
-**Status: v0.6.3 test build (phase 6: Telegram backup).** This is an early, unaudited build for
+**Status: v0.6.5 test build (phase 6: Telegram backup).** This is an early, unaudited build for
 testing. Do not store your only copy of critical documents (NID,
 passport, etc.) in it yet. See "Limitations" below.
 
+**v0.6.5:** bug fix — locking a **document** left the original in
+the file manager (photos/videos deleted fine). Root causes, all in
+the document delete path: (1) it only tried granted folder access,
+`DocumentsContract.deleteDocument` on the picker URI, and direct
+path delete when the auto-delete switch was ON — the HyperOS picker
+often grants read only (or a provider without delete support), so
+`deleteDocument` failed and, with the switch off, nothing else was
+ever tried; documents had no MediaStore consent fallback like
+photos. (2) The persistable grant was demanded as read+write, which
+throws when only read was offered and kept nothing. (3) Path delete
+and folder access only recognised "allowed" top-level folders, so
+documents under `Android/media/...`, `MIUI/...` etc. could not even
+be named. Now, after encrypt + SHA-256 verify (unchanged — a failed
+verify never touches the original), document originals try every
+legitimate path in order: granted folder access → SAF
+`deleteDocument` with whatever grant the picker actually offered →
+All files access path delete (silently only with the auto-delete
+switch ON; switch OFF + All files access granted first shows
+Aaral's English explanation — "Permission needed to lock your
+files", Continue / Keep originals — never a silent bypass) →
+MediaStore batch consent popup (Downloads/Files/Images/Video/Audio
+row matched strictly on RELATIVE_PATH + DISPLAY_NAME + SIZE;
+ambiguous or mismatched rows are never offered) behind the same
+explanation. Path/folder deletes refuse a file whose size is not
+the verified size. If nothing can delete, Aaral says plainly the
+original is still in the gallery / file manager and must be deleted
+manually (Trash included), and the lock animation no longer claims
+"Locked safely" alone when originals remain (partial/kept states
+say so). Unlock-to-original-folder and the decoy vault behave as
+before; no schema change, saved api_id/api_hash and vault data are
+untouched. Still to confirm on the Xiaomi/HyperOS phone: whether
+its picker grants write access, and whether the Downloads consent
+popup appears (Android may only expose MediaStore rows Aaral has
+permission to see). **v0.6.4:** bug fix — Telegram login code was a dead end: after
+entering the phone number the app only said "Enter the login code
+Telegram sent you", never where Telegram actually sent it, with no
+Resend button and no way to correct a wrong number (the code had
+not arrived in the Telegram app's official chat and there was
+nothing to tap). Root cause: TDLib's `AuthorizationStateWaitCode`
+carries `codeInfo` (delivery type, next delivery method, resend
+timeout, phone number) and the app discarded it. Now the code
+screen states exactly where the code went — the official
+"Telegram" chat in the Telegram app, SMS, a voice/flash/missed
+call, Fragment, etc., with the number and code length — shows a
+**Resend code** button that counts down to when Telegram allows
+another code and then names the next method (e.g. **Resend code
+via SMS**, via TDLib `ResendAuthenticationCode`; when Telegram
+offers no next method, resending restarts the login with the same
+number), and **Wrong number? Start over** cancels the unfinished
+login back to the phone-number step (prefilled, editable) while
+keeping the saved api_id/api_hash. Wrong/expired code and
+flood-wait errors appear inside the dialog in plain English, the
+flood wait spelled out ("wait 2 minutes 5 seconds"); the 2FA
+screen likewise shows the password hint, recovery-email pattern,
+inline wrong-password error and **Wrong account? Start over**.
+Settings' live status line also names where the waiting code was
+sent. Saved api_id/api_hash and all vault data are untouched.
 **v0.6.3:** bug fix — Telegram **Continue login did nothing** and
 "Checking Telegram connection…" could stick forever. Root cause:
 `SetTdlibParameters` was sent with a blocking call on TDLib's own
@@ -91,8 +148,12 @@ encrypted backup before updating, just in case.
   explanation ("Permission needed to lock your files") with
   **Continue** (shows Android's popup) and **Keep originals** (the
   original stays in the gallery and Aaral says so plainly). Documents
-  are
-  deleted through the file provider when it grants write access. If
+  try the same paths in order (v0.6.5): granted folder access, the
+  file provider's delete when it grants write access, All files
+  access by path (silently only with the auto-delete switch on;
+  otherwise only after the explanation dialog), then Android's
+  MediaStore consent popup for a strictly matched Downloads/Files
+  row. If
   deletion is declined or the provider refuses, Aaral tells you
   plainly that the original is still in the gallery / Files and must
   be deleted manually — locking is never a silent copy. If locking

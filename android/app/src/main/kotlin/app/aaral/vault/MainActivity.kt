@@ -44,6 +44,7 @@ import app.aaral.vault.crypto.Crypto
 import app.aaral.vault.drive.DriveClient
 import app.aaral.vault.drive.DriveConfig
 import app.aaral.vault.media.AutoDelete
+import app.aaral.vault.media.DocumentDelete
 import app.aaral.vault.media.FolderAccess
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -628,6 +629,12 @@ class MainActivity : FlutterFragmentActivity() {
                     ?: return badArgs(result)
                 telegramSubmit(result) { telegram.submitPassword(password) }
             }
+            // v0.6.4: resend the login code / cancel an unfinished
+            // login to correct a wrong number (credentials kept).
+            "telegramResendCode" ->
+                telegramSubmit(result) { telegram.resendCode() }
+            "telegramRestartLogin" ->
+                telegramSubmit(result) { telegram.restartLogin() }
             "telegramDisconnect" -> telegramDisconnect(result)
             "telegramBackupNow" -> telegramBackupNow(result)
             "telegramDeleteBackup" -> telegramDeleteBackup(result)
@@ -1149,7 +1156,8 @@ class MainActivity : FlutterFragmentActivity() {
      * for SAF document uris whose document id is a primary-storage
      * path inside a granted tree. True only when the file is gone.
      */
-    private fun deleteViaFolderAccess(uri: Uri): Boolean {
+    private fun deleteViaFolderAccess(uri: Uri,
+                                      expectedSize: Long = -1): Boolean {
         val trees = folderAccessTrees()
         if (trees.isEmpty()) return false
         return try {
@@ -1167,8 +1175,13 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             if (relPath == null && DocumentsContract.isDocumentUri(this, uri)) {
                 val docId = DocumentsContract.getDocumentId(uri)
-                relPath = MediaNames.relativePathFromDocId(docId)
-                if (name == null) name = docId.substringAfterLast('/', "")
+                // Raw path, not the unlock-origin sanitiser: documents
+                // also live under Android/media, MIUI and other roots
+                // sanitizeRelativePath rejects (v0.6.5).
+                val raw = DocumentDelete.rawPathFromDocId(docId)
+                relPath = raw?.first
+                if (name == null) name = raw?.second
+                    ?: docId.substringAfterLast('/', "")
             }
             if (relPath == null || name.isNullOrEmpty()) return false
             for (treeUri in trees) {
@@ -1182,6 +1195,26 @@ class MainActivity : FlutterFragmentActivity() {
                     ?: continue
                 val docUri = DocumentsContract.buildDocumentUriUsingTree(
                     tree, docId)
+                // Wrong-file guard: when the provider reports a size
+                // and it is not the verified size, this is not the
+                // file that was locked — never delete it.
+                if (expectedSize >= 0) {
+                    val reported = try {
+                        contentResolver.query(docUri,
+                            arrayOf(OpenableColumns.SIZE), null, null, null)
+                            ?.use { cursor ->
+                                if (cursor.moveToFirst() &&
+                                    !cursor.isNull(0)) {
+                                    cursor.getLong(0)
+                                } else null
+                            }
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (reported != null && reported != expectedSize) {
+                        continue
+                    }
+                }
                 val deleted = try {
                     DocumentsContract.deleteDocument(contentResolver, docUri)
                 } catch (e: Exception) {
@@ -1517,6 +1550,27 @@ class MainActivity : FlutterFragmentActivity() {
             "accountPhone" to telegram.profile?.phone,
             "accountPhotoPath" to telegramPhotoPath(),
             "lastBackupMs" to telegram.lastBackupMs(),
+            // Login-code delivery details (v0.6.4): where Telegram
+            // sent the code, the next method, and the resend
+            // countdown. Null in a decoy session, like everything
+            // Telegram here.
+            "codePhone" to if (vaultManager.activeIsDecoy) null
+                else telegram.codeInfo?.phone,
+            "codeType" to if (vaultManager.activeIsDecoy) null
+                else telegram.codeInfo?.type,
+            "codeNextType" to if (vaultManager.activeIsDecoy) null
+                else telegram.codeInfo?.nextType,
+            "codeTimeoutSec" to if (vaultManager.activeIsDecoy) 0
+                else telegram.codeInfo?.remainingSec() ?: 0,
+            "codeLength" to if (vaultManager.activeIsDecoy) 0
+                else telegram.codeInfo?.length ?: 0,
+            "codeExtra" to if (vaultManager.activeIsDecoy) null
+                else telegram.codeInfo?.extra,
+            "passwordHint" to if (vaultManager.activeIsDecoy) null
+                else telegram.passwordHint,
+            "passwordRecoveryPattern" to
+                if (vaultManager.activeIsDecoy) null
+                else telegram.passwordRecoveryPattern,
             "error" to telegram.lastError)
 
     private fun telegramStatus(result: MethodChannel.Result) {
@@ -1790,17 +1844,26 @@ class MainActivity : FlutterFragmentActivity() {
                 mapOf("imported" to 0, "failed" to 0, "deleteStatus" to "none"))
             return
         }
+        // The picker's grant flags say whether write/persistable
+        // access was actually offered; HyperOS often offers read
+        // only, which is exactly why document originals survived.
+        val grantFlags = data?.flags ?: 0
         executor.execute {
             var imported = 0
             var failed = 0
             val verifiedUris = mutableListOf<Uri>()
+            val verifiedDocs = mutableListOf<Pair<Uri, Long>>()
             reportProgress("lock", "encrypt", 0, uris.size)
             for ((index, uri) in uris.withIndex()) {
                 // Only originals whose encrypted copy verified byte-for-byte
-                // are ever offered for deletion.
-                if (importOneVerified(uri, pending.albumId)) {
+                // (SHA-256) are ever offered for deletion. A failed
+                // verify returns -1 and the original is never touched.
+                val verifiedSize =
+                    importOneVerified(uri, pending.albumId, grantFlags)
+                if (verifiedSize >= 0) {
                     imported++
                     verifiedUris.add(uri)
+                    verifiedDocs.add(uri to verifiedSize)
                 } else {
                     failed++
                 }
@@ -1812,12 +1875,10 @@ class MainActivity : FlutterFragmentActivity() {
                     mediaUris, pending.result, imported, failed,
                     unresolved = verifiedUris.size - mediaUris.size)
             } else if (pending.kind == "file" && imported > 0) {
-                val status = deleteDocuments(verifiedUris)
-                mainHandler.post {
-                    pending.result.success(mapOf(
-                        "imported" to imported, "failed" to failed,
-                        "deleteStatus" to status))
-                }
+                // Async: may show the explanation dialog and/or
+                // Android's consent popup, like photos do (v0.6.5).
+                deleteDocuments(verifiedDocs, grantFlags,
+                    pending.result, imported, failed)
             } else {
                 mainHandler.post {
                     pending.result.success(mapOf(
@@ -1921,46 +1982,51 @@ class MainActivity : FlutterFragmentActivity() {
         // own English explanation ("Permission needed to lock your
         // files") with Continue / Keep originals. Keeping originals is
         // reported back clearly; it is never a silent copy.
+        askConfirmDeleteOriginals(remaining.size, "consent") { yes ->
+            if (yes) {
+                executor.execute {
+                    proceedDeleteConsent(remaining, result, imported,
+                        failed, unresolved, alreadyDeleted)
+                }
+            } else {
+                finish("kept")
+            }
+        }
+    }
+
+    /**
+     * Aaral's own English explanation before originals are removed,
+     * with Continue / Keep originals. [mode] is "consent" (Android's
+     * own delete popup follows) or "allFiles" (All files access is
+     * granted but the auto-delete switch is off, so this dialog IS
+     * the consent for using it — the switch is never bypassed
+     * silently). If the UI channel is gone, "consent" may still
+     * proceed because Android's popup asks again, but "allFiles"
+     * must not: no explanation shown means no delete.
+     */
+    private fun askConfirmDeleteOriginals(count: Int, mode: String,
+                                          onAnswer: (Boolean) -> Unit) {
         mainHandler.post {
             val ch = channel
             if (ch == null) {
-                executor.execute {
-                    proceedDeleteConsent(remaining, result, imported, failed,
-                        unresolved, alreadyDeleted)
-                }
-            } else {
-                ch.invokeMethod(
-                    "confirmDeleteOriginals",
-                    mapOf("count" to remaining.size),
-                    object : MethodChannel.Result {
-                        override fun success(reply: Any?) {
-                            if (reply == true) {
-                                executor.execute {
-                                    proceedDeleteConsent(
-                                        remaining, result, imported, failed,
-                                        unresolved, alreadyDeleted)
-                                }
-                            } else {
-                                finish("kept")
-                            }
-                        }
-                        override fun error(code: String, message: String?,
-                                           details: Any?) {
-                            executor.execute {
-                                proceedDeleteConsent(
-                                    remaining, result, imported, failed,
-                                    unresolved, alreadyDeleted)
-                            }
-                        }
-                        override fun notImplemented() {
-                            executor.execute {
-                                proceedDeleteConsent(
-                                    remaining, result, imported, failed,
-                                    unresolved, alreadyDeleted)
-                            }
-                        }
-                    })
+                onAnswer(mode == "consent")
+                return@post
             }
+            ch.invokeMethod(
+                "confirmDeleteOriginals",
+                mapOf("count" to count, "mode" to mode),
+                object : MethodChannel.Result {
+                    override fun success(reply: Any?) {
+                        onAnswer(reply == true)
+                    }
+                    override fun error(code: String, message: String?,
+                                       details: Any?) {
+                        onAnswer(mode == "consent")
+                    }
+                    override fun notImplemented() {
+                        onAnswer(mode == "consent")
+                    }
+                })
         }
     }
 
@@ -2037,14 +2103,6 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     /**
-     * Deletes SAF document originals (documents/files locked from the
-     * file picker) after their encrypted copies verified. Returns
-     * deleted | partial | unsupported. A provider that refuses write
-     * access yields "unsupported" so the UI tells the user the original
-     * is still there and must be deleted manually — locking is never a
-     * silent copy.
-     */
-    /**
      * Deletes one verified gallery original without any consent popup.
      * Only called when the user enabled auto-delete AND granted All
      * files access. Removes the file itself, then its MediaStore row
@@ -2096,20 +2154,128 @@ class MainActivity : FlutterFragmentActivity() {
         null
     }
 
+    /** One verified document original awaiting deletion. */
+    private class PendingDocumentDelete(
+        val uri: Uri,
+        val identity: DocumentDelete.Identity
+    )
+
     /**
-     * With All files access, a SAF document on primary storage can be
-     * deleted by path even when its provider refuses deleteDocument.
-     * Returns true only when the file is actually gone.
+     * Takes whatever persistable grant the picker actually offered.
+     * Asking for read+write when only read was offered throws and
+     * takes NOTHING (the old behaviour), losing even the read grant
+     * unlock relies on; on HyperOS the picker often offers read
+     * only. Best effort, widest first.
      */
-    private fun deleteDocumentByPath(uri: Uri): Boolean {
+    private fun takePersistableBestEffort(uri: Uri, offeredFlags: Int) {
+        if (!DocumentsContract.isDocumentUri(this, uri)) return
+        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val write = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val wanted = offeredFlags and (read or write)
+        val attempts = listOf(wanted, write, read, read or write)
+            .filter { it != 0 }.distinct()
+        for (flags in attempts) {
+            try {
+                contentResolver.takePersistableUriPermission(uri, flags)
+                return
+            } catch (e: Exception) {
+                // Not offered; try the next narrower grant.
+            }
+        }
+    }
+
+    /**
+     * Identity of a verified original, captured BEFORE any delete
+     * attempt (afterwards the provider may no longer answer). The
+     * size is the verified plaintext size, not whatever the
+     * provider claims.
+     */
+    private fun documentIdentity(uri: Uri, verifiedSize: Long):
+        DocumentDelete.Identity {
+        var name: String? = null
+        var queriedSize = -1L
+        try {
+            contentResolver.query(uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(
+                        OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) name = cursor.getString(nameIdx)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        queriedSize = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // Provider will not say; docId below may still identify it.
+        }
+        var relPath: String? = null
+        if (DocumentsContract.isDocumentUri(this, uri)) {
+            try {
+                val raw = DocumentDelete.rawPathFromDocId(
+                    DocumentsContract.getDocumentId(uri))
+                if (raw != null) {
+                    relPath = raw.first
+                    if (name.isNullOrEmpty()) name = raw.second
+                }
+            } catch (e: Exception) {
+                // Not a document uri after all.
+            }
+        }
+        if (relPath == null) relPath = queryRelativePath(uri)
+        return DocumentDelete.Identity(
+            relativePath = relPath,
+            displayName = name,
+            size = if (verifiedSize >= 0) verifiedSize else queriedSize)
+    }
+
+    /** True when the identity names a real primary-storage path. */
+    private fun hasKnownPath(identity: DocumentDelete.Identity): Boolean {
+        DocumentDelete.normalizeRelativePath(identity.relativePath)
+            ?: return false
+        val name = identity.displayName?.trim().orEmpty()
+        return name.isNotEmpty() && !name.contains('/') &&
+            !name.contains('\\') && name != "." && name != ".." &&
+            identity.size >= 0
+    }
+
+    @Suppress("DEPRECATION")
+    private fun documentFile(identity: DocumentDelete.Identity): File? {
+        if (!hasKnownPath(identity)) return null
+        val rel = DocumentDelete.normalizeRelativePath(
+            identity.relativePath) ?: return null
+        val name = identity.displayName!!.trim()
+        val root = Environment.getExternalStorageDirectory()
+        return if (rel.isEmpty()) File(root, name) else File(root, "$rel/$name")
+    }
+
+    /**
+     * Deletes one verified document by path (All files access path).
+     * Refuses when the file at that path is not exactly the verified
+     * size — a same-named different file must never be removed.
+     * True only when the file is actually gone. Callers gate this
+     * behind the auto-delete switch or an explicit explanation
+     * dialog; it is never called silently with the switch off.
+     */
+    private fun deleteDocumentByPath(
+        identity: DocumentDelete.Identity
+    ): Boolean {
         return try {
-            val docId = DocumentsContract.getDocumentId(uri)
-            val rel = MediaNames.relativePathFromDocId(docId) ?: return false
-            val name = docId.substringAfterLast('/', "")
-            if (name.isEmpty()) return false
-            val file = File(
-                Environment.getExternalStorageDirectory(), "$rel/$name")
-            val gone = !file.exists() || file.delete()
+            val file = documentFile(identity) ?: return false
+            if (!file.exists()) {
+                // Not proof of deletion: the identity path may not
+                // be the file's real path (virtual provider), and
+                // claiming "deleted" while the original sits
+                // elsewhere is exactly the silent failure v0.6.5
+                // fixes. Let the consent/manual paths report it.
+                return false
+            }
+            if (!file.isFile || file.length() != identity.size) {
+                return false
+            }
+            val gone = file.delete() && !file.exists()
             if (gone) {
                 MediaScannerConnection.scanFile(
                     this, arrayOf(file.absolutePath), null, null)
@@ -2120,30 +2286,369 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
-    private fun deleteDocuments(uris: List<Uri>): String {
-        reportProgress("lock", "delete", uris.size, uris.size)
-        var deleted = 0
-        for (uri in uris) {
+    /** Asks the media scanner to drop the row of a deleted original. */
+    private fun scanKnownPath(identity: DocumentDelete.Identity) {
+        try {
+            documentFile(identity)?.let { file ->
+                MediaScannerConnection.scanFile(
+                    this, arrayOf(file.absolutePath), null, null)
+            }
+        } catch (e: Exception) {
+            // Scanner cleanup is best-effort; the file is already gone.
+        }
+    }
+
+    /**
+     * Finds the MediaStore row provably identical to a verified
+     * document (RELATIVE_PATH + DISPLAY_NAME + SIZE all matching,
+     * unambiguous), across Downloads / Images / Video / Audio /
+     * Files, so Android's consent popup can delete it like a photo.
+     * Null when no row matches or the match is ambiguous — a wrong
+     * file is never offered. Without a media permission Android may
+     * only show Aaral its own rows, so this can legitimately find
+     * nothing; the caller then reports manual deletion honestly.
+     */
+    private fun findDocumentMediaUri(
+        uri: Uri, identity: DocumentDelete.Identity
+    ): Uri? {
+        if (!hasKnownPath(identity)) return null
+        val collections = mutableListOf<Pair<String, Uri>>()
+        if (Build.VERSION.SDK_INT >= 29) {
+            collections.add("downloads" to MediaStore.Downloads
+                .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY))
+        }
+        collections.add("images" to
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        collections.add("video" to
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+        collections.add("audio" to
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+        collections.add("files" to
+            MediaStore.Files.getContentUri("external"))
+        val collectionByLabel = collections.toMap()
+
+        val rows = mutableListOf<DocumentDelete.Row>()
+
+        // A media-documents / MediaStore uri already names a row;
+        // still verify it against the identity before trusting it.
+        val direct = directMediaRowUri(uri, collectionByLabel)
+        if (direct != null) {
+            queryMediaRow(direct.first, direct.second)?.let { rows.add(it) }
+        }
+
+        val projection = if (Build.VERSION.SDK_INT >= 29) {
+            arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.RELATIVE_PATH)
+        } else {
+            @Suppress("DEPRECATION")
+            arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATA)
+        }
+        for ((label, collection) in collections) {
             try {
-                if (deleteViaFolderAccess(uri) ||
-                    DocumentsContract.deleteDocument(contentResolver, uri) ||
-                    (autoDeleteDirectly() && deleteDocumentByPath(uri))
-                ) {
-                    deleted++
+                contentResolver.query(
+                    collection, projection,
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND " +
+                        "${MediaStore.MediaColumns.SIZE} = ?",
+                    arrayOf(identity.displayName!!.trim(),
+                        identity.size.toString()),
+                    null)?.use { cursor ->
+                    val idIdx = cursor.getColumnIndexOrThrow(
+                        MediaStore.MediaColumns._ID)
+                    val nameIdx = cursor.getColumnIndex(
+                        MediaStore.MediaColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(
+                        MediaStore.MediaColumns.SIZE)
+                    val pathIdx = cursor.getColumnIndex(
+                        if (Build.VERSION.SDK_INT >= 29) {
+                            MediaStore.MediaColumns.RELATIVE_PATH
+                        } else {
+                            @Suppress("DEPRECATION")
+                            MediaStore.MediaColumns.DATA
+                        })
+                    while (cursor.moveToNext()) {
+                        rows.add(DocumentDelete.Row(
+                            id = cursor.getLong(idIdx),
+                            collection = label,
+                            relativePath = if (pathIdx >= 0) {
+                                relativePathFromRowValue(
+                                    cursor.getString(pathIdx))
+                            } else null,
+                            displayName = if (nameIdx >= 0) {
+                                cursor.getString(nameIdx)
+                            } else null,
+                            size = if (sizeIdx >= 0 &&
+                                !cursor.isNull(sizeIdx)) {
+                                cursor.getLong(sizeIdx)
+                            } else -1L))
+                    }
                 }
             } catch (e: Exception) {
-                if (autoDeleteDirectly() && deleteDocumentByPath(uri)) {
-                    deleted++
-                }
-                // Otherwise: no write grant / provider refuses; counted
-                // below so the UI tells the user to delete it manually.
+                // No permission for this collection / provider quirk:
+                // other collections may still answer.
             }
         }
-        return when {
-            deleted == uris.size -> "deleted"
-            deleted > 0 -> "partial"
-            else -> "unsupported"
+        val matched = DocumentDelete.matchRow(identity, rows)
+            ?: return null
+        val collection = collectionByLabel[matched.collection]
+            ?: return null
+        return ContentUris.withAppendedId(collection, matched.id)
+    }
+
+    /** (collection label, row uri) when [uri] already names a row. */
+    private fun directMediaRowUri(
+        uri: Uri, collectionByLabel: Map<String, Uri>
+    ): Pair<String, Uri>? {
+        return try {
+            when {
+                uri.authority == MediaStore.AUTHORITY -> {
+                    val label = when {
+                        uri.pathSegments.contains("downloads") ->
+                            "downloads"
+                        uri.pathSegments.contains("images") -> "images"
+                        uri.pathSegments.contains("video") -> "video"
+                        uri.pathSegments.contains("audio") -> "audio"
+                        else -> "files"
+                    }
+                    if (collectionByLabel.containsKey(label)) {
+                        label to uri
+                    } else null
+                }
+                uri.authority ==
+                    "com.android.providers.media.documents" -> {
+                    val docId = DocumentsContract.getDocumentId(uri)
+                    val id = docId.substringAfter(':', "")
+                        .toLongOrNull() ?: return null
+                    val label = when (docId.substringBefore(':', "")) {
+                        "image" -> "images"
+                        "video" -> "video"
+                        "audio" -> "audio"
+                        "download", "downloads" -> "downloads"
+                        "document" -> "files"
+                        else -> return null
+                    }
+                    val collection = collectionByLabel[label]
+                        ?: return null
+                    label to ContentUris.withAppendedId(collection, id)
+                }
+                else -> null
+            }
+        } catch (e: Exception) {
+            null
         }
+    }
+
+    /** Reads one MediaStore row as a DocumentDelete.Row, or null. */
+    private fun queryMediaRow(label: String, rowUri: Uri):
+        DocumentDelete.Row? {
+        return try {
+            val pathColumn = if (Build.VERSION.SDK_INT >= 29) {
+                MediaStore.MediaColumns.RELATIVE_PATH
+            } else {
+                @Suppress("DEPRECATION")
+                MediaStore.MediaColumns.DATA
+            }
+            contentResolver.query(rowUri,
+                arrayOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    pathColumn),
+                null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                val idIdx = cursor.getColumnIndex(
+                    MediaStore.MediaColumns._ID)
+                val nameIdx = cursor.getColumnIndex(
+                    MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(
+                    MediaStore.MediaColumns.SIZE)
+                val pathIdx = cursor.getColumnIndex(pathColumn)
+                DocumentDelete.Row(
+                    id = if (idIdx >= 0) cursor.getLong(idIdx) else -1L,
+                    collection = label,
+                    relativePath = if (pathIdx >= 0) {
+                        relativePathFromRowValue(cursor.getString(pathIdx))
+                    } else null,
+                    displayName = if (nameIdx >= 0) {
+                        cursor.getString(nameIdx)
+                    } else null,
+                    size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        cursor.getLong(sizeIdx)
+                    } else -1L)
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * RELATIVE_PATH from a row value: API 29+ values already are
+     * relative ("Download/"); pre-29 DATA values are absolute paths
+     * whose folder under primary storage is the relative path.
+     */
+    @Suppress("DEPRECATION")
+    private fun relativePathFromRowValue(value: String?): String? {
+        if (value == null) return null
+        if (Build.VERSION.SDK_INT >= 29) return value
+        val root = Environment.getExternalStorageDirectory().absolutePath
+        if (!value.startsWith("$root/")) return null
+        val rel = value.removePrefix("$root/")
+        return rel.substringBeforeLast('/', "")
+    }
+
+    /**
+     * Deletes DOCUMENT originals (locked from the file picker) after
+     * their encrypted copies verified byte-for-byte, trying every
+     * legitimate path in order (see DocumentDelete): granted folder
+     * access, SAF deleteDocument with the picker's write grant, All
+     * files access path delete (silently only when the auto-delete
+     * switch is on; with the switch off, only after Aaral's English
+     * explanation dialog), then the MediaStore batch consent popup
+     * behind the same explanation photos get. Anything still left
+     * is reported honestly (partial / kept / declined / unsupported)
+     * so the UI can say the original is still in the file manager
+     * and must be deleted manually, Trash included. Runs on the
+     * executor; completes [result] exactly once. Same behaviour in
+     * the decoy vault: this only ever touches the originals the
+     * user just locked.
+     */
+    private fun deleteDocuments(
+        verified: List<Pair<Uri, Long>>,
+        grantFlags: Int,
+        result: MethodChannel.Result,
+        imported: Int,
+        failed: Int
+    ) {
+        reportProgress("lock", "delete", imported, imported + failed)
+        val total = verified.size
+        var deleted = 0
+        val remaining = mutableListOf<PendingDocumentDelete>()
+        for ((uri, verifiedSize) in verified) {
+            val identity = documentIdentity(uri, verifiedSize)
+            // (a) Granted folder access: no popup, user granted the
+            // folder in Settings.
+            if (deleteViaFolderAccess(uri, identity.size)) {
+                deleted++
+                scanKnownPath(identity)
+                continue
+            }
+            // (b) SAF deleteDocument with the picker's own grant.
+            // HyperOS often grants read only, so this legitimately
+            // fails there and the paths below take over.
+            takePersistableBestEffort(uri, grantFlags)
+            val safDeleted = try {
+                DocumentsContract.isDocumentUri(this, uri) &&
+                    DocumentsContract.deleteDocument(contentResolver, uri)
+            } catch (e: Exception) {
+                false
+            }
+            if (safDeleted) {
+                deleted++
+                scanKnownPath(identity)
+                continue
+            }
+            remaining.add(PendingDocumentDelete(uri, identity))
+        }
+
+        fun finish(status: String) {
+            if (imported > 0) scheduleCloudBackups()
+            mainHandler.post {
+                result.success(mapOf(
+                    "imported" to imported, "failed" to failed,
+                    "deleteStatus" to status))
+            }
+        }
+
+        if (remaining.isEmpty()) {
+            finish(DocumentDelete.statusFor(deleted, total))
+            return
+        }
+
+        // (d) MediaStore consent popup for whatever is left. When an
+        // explanation dialog was already shown in this batch (the
+        // All-files-access one), Android's own popup still asks, so
+        // the explanation is not repeated.
+        fun mediaConsent(
+            items: List<PendingDocumentDelete>,
+            alreadyDeleted: Int,
+            explanationShown: Boolean
+        ) {
+            if (items.isEmpty()) {
+                finish(DocumentDelete.statusFor(alreadyDeleted, total))
+                return
+            }
+            val mediaUris = items.mapNotNull {
+                findDocumentMediaUri(it.uri, it.identity)
+            }
+            val unresolved = items.size - mediaUris.size
+            if (mediaUris.isEmpty()) {
+                finish(DocumentDelete.statusFor(alreadyDeleted, total))
+                return
+            }
+            if (explanationShown) {
+                proceedDeleteConsent(mediaUris, result, imported,
+                    failed, unresolved, alreadyDeleted)
+                return
+            }
+            askConfirmDeleteOriginals(mediaUris.size, "consent") { yes ->
+                if (yes) {
+                    executor.execute {
+                        proceedDeleteConsent(mediaUris, result, imported,
+                            failed, unresolved, alreadyDeleted)
+                    }
+                } else {
+                    finish(DocumentDelete.statusFor(
+                        alreadyDeleted, total, keptByUser = true))
+                }
+            }
+        }
+
+        // (c) All files access path delete.
+        if (autoDeleteDirectly()) {
+            // Switch ON is the consent: delete directly, no popup.
+            var nowDeleted = deleted
+            val still = remaining.filter { item ->
+                if (deleteDocumentByPath(item.identity)) {
+                    nowDeleted++
+                    false
+                } else true
+            }
+            mediaConsent(still, nowDeleted, explanationShown = false)
+            return
+        }
+        if (allFilesAccessGranted() &&
+            remaining.any { hasKnownPath(it.identity) }
+        ) {
+            // Switch OFF but All files access granted: using it
+            // needs the user's explicit say-so first — never a
+            // silent bypass of the switch.
+            askConfirmDeleteOriginals(remaining.size, "allFiles") { yes ->
+                if (!yes) {
+                    finish(DocumentDelete.statusFor(
+                        deleted, total, keptByUser = true))
+                } else {
+                    executor.execute {
+                        var nowDeleted = deleted
+                        val still = remaining.filter { item ->
+                            if (deleteDocumentByPath(item.identity)) {
+                                nowDeleted++
+                                false
+                            } else true
+                        }
+                        mediaConsent(still, nowDeleted,
+                            explanationShown = true)
+                    }
+                }
+            }
+            return
+        }
+        mediaConsent(remaining, deleted, explanationShown = false)
     }
 
     private fun onDeleteOriginalsResult(resultCode: Int) {
@@ -2165,11 +2670,16 @@ class MainActivity : FlutterFragmentActivity() {
     /**
      * Imports one file and verifies the encrypted copy by decrypting it
      * and comparing SHA-256 with the original's hash (taken during the
-     * import stream). Returns true only when the vault copy is proven
-     * identical; a failed copy is removed from the vault and the original
-     * is left untouched.
+     * import stream). Returns the verified plaintext size (>= 0) only
+     * when the vault copy is proven identical; on any failure the
+     * vault copy is removed, -1 is returned and the original is left
+     * untouched. Originals are only ever deleted for size >= 0.
      */
-    private fun importOneVerified(uri: Uri, albumId: String?): Boolean {
+    private fun importOneVerified(
+        uri: Uri, albumId: String?,
+        grantFlags: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    ): Long {
         return try {
             val resolver = contentResolver
             val mime = resolver.getType(uri) ?: "application/octet-stream"
@@ -2205,16 +2715,11 @@ class MainActivity : FlutterFragmentActivity() {
                         originPath = MediaNames.relativePathFromDocId(docId)
                     }
                     // Keep access after the original is deleted so unlock
-                    // can recreate it in the same folder.
-                    try {
-                        resolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                    } catch (e: Exception) {
-                        // Provider does not offer persistable grants;
-                        // unlock will fall back to Download/Aaral.
-                    }
+                    // can recreate it in the same folder. Take only
+                    // what the picker actually offered (v0.6.5):
+                    // demanding read+write when HyperOS offered read
+                    // only threw and kept nothing at all.
+                    takePersistableBestEffort(uri, grantFlags)
                 } catch (e: Exception) {
                     // Not a document uri after all; originPath may still
                     // have been captured above.
@@ -2250,13 +2755,13 @@ class MainActivity : FlutterFragmentActivity() {
                     MediaNames.sanitizeRelativePath(originPath), originDoc)
             }
             if (vault.verifyEntry(entry.id, digest.digest())) {
-                true
+                entry.size
             } else {
                 vault.delete(entry.id)
-                false
+                -1L
             }
         } catch (e: Exception) {
-            false
+            -1L
         }
     }
 
@@ -2550,7 +3055,7 @@ class MainActivity : FlutterFragmentActivity() {
             val verified = mutableListOf<Uri>()
             reportProgress("lock", "encrypt", 0, uris.size)
             for ((index, uri) in uris.withIndex()) {
-                if (importOneVerified(uri, albumId)) {
+                if (importOneVerified(uri, albumId) >= 0) {
                     imported++
                     verified.add(uri)
                 } else {

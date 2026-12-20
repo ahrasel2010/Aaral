@@ -1,7 +1,7 @@
 name: aaral
 description: "Aaral — offline-core, ad-free privacy vault with optional encrypted Google Drive backup with real AES-256 encryption."
 publish_to: 'none'
-version: 0.6.3+15
+version: 0.6.5+17
 
 environment:
   sdk: ^3.14.3

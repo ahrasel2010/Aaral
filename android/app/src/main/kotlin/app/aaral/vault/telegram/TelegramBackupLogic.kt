@@ -108,22 +108,78 @@ object TelegramBackupLogic {
         return best
     }
 
+    /** "45 seconds" / "2 minutes 5 seconds" / "1 hour 3 minutes". */
+    fun humanWait(totalSeconds: Long): String {
+        val s = totalSeconds.coerceAtLeast(0)
+        fun unit(n: Long, name: String) =
+            "$n $name" + if (n == 1L) "" else "s"
+        return when {
+            s < 60 -> unit(s, "second")
+            s < 3600 -> {
+                val m = s / 60
+                val r = s % 60
+                if (r == 0L) unit(m, "minute")
+                else "${unit(m, "minute")} ${unit(r, "second")}"
+            }
+            else -> {
+                val h = s / 3600
+                val m = (s % 3600) / 60
+                if (m == 0L) unit(h, "hour")
+                else "${unit(h, "hour")} ${unit(m, "minute")}"
+            }
+        }
+    }
+
+    /**
+     * Seconds left before TDLib allows resending the login code:
+     * codeInfo.timeout counts from when the code was sent, so the
+     * time already elapsed since that update is subtracted.
+     */
+    fun resendRemainingSec(timeoutSec: Int, elapsedMs: Long): Int {
+        if (timeoutSec <= 0) return 0
+        val elapsedSec = (elapsedMs.coerceAtLeast(0) / 1000).toInt()
+        return (timeoutSec - elapsedSec).coerceAtLeast(0)
+    }
+
     /** Friendly message for common TDLib auth errors. */
     fun friendlyAuthError(message: String?): String {
-        val m = message ?: return "Telegram error. Try again."
+        val raw = message ?: return "Telegram error. Try again."
+        // TdException prefixes "[400] "; the user never sees that.
+        val m = raw.replace(Regex("""^\[\d+]\s*"""), "")
         val flood = Regex("""FLOOD_WAIT_(\d+)""").find(m)
         return when {
-            flood != null ->
-                "Telegram rate limit: wait ${flood.groupValues[1]} " +
-                    "seconds, then try again."
+            flood != null -> {
+                val wait = flood.groupValues[1].toLongOrNull() ?: 0L
+                "Telegram rate limit: too many attempts. Wait " +
+                    "${humanWait(wait)}, then try again. " +
+                    "Do not keep tapping — that makes the wait longer."
+            }
+            m.contains("PHONE_NUMBER_FLOOD") ||
+                m.contains("PHONE_PASSWORD_FLOOD") ->
+                "Too many login attempts for this number. Telegram " +
+                    "has blocked new codes for a while — wait at " +
+                    "least an hour, then try again."
             m.contains("PHONE_NUMBER_INVALID") ->
                 "Invalid phone number. Use full international format, " +
                     "e.g. +8801XXXXXXXXX."
+            m.contains("PHONE_NUMBER_BANNED") ->
+                "This phone number is banned by Telegram, so it " +
+                    "cannot log in. Use a different Telegram account."
+            m.contains("PHONE_CODE_EMPTY") ->
+                "Enter the login code first."
             m.contains("PHONE_CODE_INVALID") ->
-                "Wrong code. Check the code in Telegram/SMS and try again."
+                "Wrong code. Check the newest code Telegram sent " +
+                    "you (older codes stop working) and try again."
             m.contains("PHONE_CODE_EXPIRED") ->
-                "Code expired. Request a new code and try again."
-            m.contains("PASSWORD_HASH_INVALID") -> "Wrong 2FA password."
+                "This code has expired. Tap Resend code to get a " +
+                    "new one, then enter the new code."
+            m.contains("PASSWORD_HASH_INVALID") ->
+                "Wrong 2FA password. It is the two-step verification " +
+                    "password of your Telegram account, not your " +
+                    "Aaral PIN."
+            m.contains("SMS_CODE_CREATE_FAILED") ->
+                "Telegram could not create a login code right now. " +
+                    "Wait a minute, then tap Resend code."
             m.contains("API_ID_INVALID") || m.contains("API_HASH_INVALID") ->
                 "api_id/api_hash rejected by Telegram. Check them at " +
                     "my.telegram.org and try again."

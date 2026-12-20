@@ -66,6 +66,41 @@ class TelegramBackup(
     /** Back-compat accessor for the connected account's name. */
     val accountName: String? get() = profile?.name
 
+    /**
+     * Where the current login code was actually sent (v0.6.4),
+     * from TDLib's AuthorizationStateWaitCode.codeInfo — previously
+     * discarded, so the UI could only say "the code Telegram sent
+     * you" and the user had no idea whether to look in the Telegram
+     * app, SMS or a call, and no Resend button existed at all.
+     * [type]/[nextType] are stable ids the UI turns into English:
+     * telegramMessage | sms | call | flashCall | missedCall |
+     * fragment | firebase | smsWord | smsPhrase | unknown.
+     * [timeoutSec] is TDLib's wait before a resend is allowed,
+     * counted from [receivedAtMs].
+     */
+    data class CodeInfo(
+        val phone: String?,
+        val type: String,
+        val nextType: String?,
+        val timeoutSec: Int,
+        val receivedAtMs: Long,
+        val length: Int,
+        val extra: String?
+    ) {
+        fun remainingSec(nowMs: Long = System.currentTimeMillis()): Int =
+            TelegramBackupLogic.resendRemainingSec(
+                timeoutSec, nowMs - receivedAtMs)
+    }
+
+    @Volatile var codeInfo: CodeInfo? = null
+        private set
+
+    /** 2FA step details (v0.6.4): hint + recovery-email pattern. */
+    @Volatile var passwordHint: String? = null
+        private set
+    @Volatile var passwordRecoveryPattern: String? = null
+        private set
+
     private val profileLock = Any()
 
     private var client: Client? = null
@@ -354,6 +389,9 @@ class TelegramBackup(
                         sendParameters()
                     is TdApi.AuthorizationStateWaitPhoneNumber -> {
                         stage = STAGE_WAIT_PHONE
+                        codeInfo = null
+                        passwordHint = null
+                        passwordRecoveryPattern = null
                         // Not logged in (never finished, or the
                         // session was revoked): Settings must not
                         // keep claiming "connected", and a stale
@@ -363,16 +401,52 @@ class TelegramBackup(
                         clearProfile()
                     }
                     is TdApi.AuthorizationStateWaitCode -> {
+                        // Keep codeInfo (v0.6.4): it says where the
+                        // code went, what the next delivery method
+                        // is, and how long before a resend is
+                        // allowed. A resend arrives as a fresh
+                        // WaitCode update with new codeInfo.
+                        val state = update.authorizationState as
+                            TdApi.AuthorizationStateWaitCode
+                        codeInfo = state.codeInfo?.let { info ->
+                            CodeInfo(
+                                phone = TelegramBackupLogic
+                                    .formatPhone(info.phoneNumber),
+                                type = codeTypeId(info.type),
+                                nextType = info.nextType
+                                    ?.let { codeTypeId(it) },
+                                timeoutSec = info.timeout
+                                    .coerceAtLeast(0),
+                                receivedAtMs =
+                                    System.currentTimeMillis(),
+                                length = codeLength(info.type),
+                                extra = codeExtra(info.type))
+                        }
+                        passwordHint = null
+                        passwordRecoveryPattern = null
                         stage = STAGE_WAIT_CODE
                         prefs.edit()
                             .putBoolean(PREF_CONNECTED, false).apply()
                     }
                     is TdApi.AuthorizationStateWaitPassword -> {
+                        val state = update.authorizationState as
+                            TdApi.AuthorizationStateWaitPassword
+                        passwordHint = state.passwordHint
+                            ?.trim()?.ifEmpty { null }
+                        passwordRecoveryPattern =
+                            if (state.hasRecoveryEmailAddress)
+                                state.recoveryEmailAddressPattern
+                                    ?.trim()?.ifEmpty { null }
+                            else null
+                        codeInfo = null
                         stage = STAGE_WAIT_PASSWORD
                         prefs.edit()
                             .putBoolean(PREF_CONNECTED, false).apply()
                     }
                     is TdApi.AuthorizationStateReady -> {
+                        codeInfo = null
+                        passwordHint = null
+                        passwordRecoveryPattern = null
                         stage = STAGE_READY
                         prefs.edit().putBoolean(PREF_CONNECTED, true).apply()
                         Thread {
@@ -473,6 +547,10 @@ class TelegramBackup(
     }
 
     fun submitCode(code: String): String {
+        if (code.isBlank()) {
+            lastError = "Enter the login code first."
+            return stage
+        }
         if (stage != STAGE_WAIT_CODE) {
             val settled = ensureStarted()
             if (settled != STAGE_WAIT_CODE) return settled
@@ -485,6 +563,136 @@ class TelegramBackup(
             lastError = TelegramBackupLogic.friendlyAuthError(e.message)
             stage
         }
+    }
+
+    /**
+     * Resends the login code (v0.6.4). TDLib's
+     * ResendAuthenticationCode only works when codeInfo has a
+     * next delivery method (e.g. Telegram message -> SMS) and its
+     * timeout has passed; the new code then arrives as a fresh
+     * WaitCode update, which we wait for so the UI can say where
+     * the new code went. When Telegram offers no next method, the
+     * only real resend is starting the login again with the same
+     * number, so that is what happens (api_id/api_hash kept).
+     */
+    fun resendCode(): String {
+        if (stage != STAGE_WAIT_CODE) {
+            val settled = ensureStarted()
+            if (settled != STAGE_WAIT_CODE) return settled
+        }
+        val info = codeInfo ?: run {
+            lastError = "Telegram has not said where it sent the " +
+                "code. Tap \"Wrong number? Start over\" and enter " +
+                "your number again to get a fresh code."
+            return stage
+        }
+        val remaining = info.remainingSec()
+        if (remaining > 0) {
+            lastError = "Telegram allows a new code in " +
+                "${TelegramBackupLogic.humanWait(remaining.toLong())}. " +
+                "Wait for the countdown, then tap Resend code."
+            return stage
+        }
+        lastError = null
+        return try {
+            if (info.nextType != null) {
+                val before = info.receivedAtMs
+                send(TdApi.ResendAuthenticationCode(
+                    TdApi.ResendCodeReasonUserRequest()))
+                // The replacement codeInfo comes via update; wait
+                // briefly so the reply describes the NEW delivery.
+                val deadline = System.currentTimeMillis() + 10_000
+                while (stage == STAGE_WAIT_CODE &&
+                    (codeInfo?.receivedAtMs ?: 0L) <= before &&
+                    System.currentTimeMillis() < deadline) {
+                    Thread.sleep(100)
+                }
+                if (stage == STAGE_WAIT_CODE &&
+                    (codeInfo?.receivedAtMs ?: 0L) <= before) {
+                    lastError = "Telegram accepted the resend but " +
+                        "has not confirmed the new code yet. Wait a " +
+                        "few seconds and check again before tapping " +
+                        "Resend once more."
+                }
+                stage
+            } else {
+                val phone = info.phone
+                if (phone.isNullOrBlank()) {
+                    lastError = "Telegram offers no other way to " +
+                        "send the code. Tap \"Wrong number? Start " +
+                        "over\" and enter your number again."
+                    stage
+                } else {
+                    val restarted = restartLogin()
+                    if (restarted != STAGE_WAIT_PHONE) restarted
+                    else submitPhone(phone)
+                }
+            }
+        } catch (e: TdException) {
+            lastError = TelegramBackupLogic.friendlyAuthError(e.message)
+            stage
+        }
+    }
+
+    /**
+     * Cancels an unfinished login so a wrong phone number can be
+     * corrected (v0.6.4): closes TDLib, wipes only the unfinished
+     * session, keeps the saved api_id/api_hash, and restarts at
+     * the phone-number step. Refuses when already connected —
+     * that is what Disconnect is for.
+     */
+    @Synchronized
+    fun restartLogin(): String {
+        if (!hasCredentials()) return STAGE_NOT_CONFIGURED
+        if (client == null) {
+            // A session may exist on disk; learn its real stage
+            // before wiping anything.
+            val settled = ensureStarted()
+            if (settled == STAGE_READY) {
+                lastError = "Telegram is already connected. " +
+                    "Use Disconnect if you want to log out."
+                return settled
+            }
+        }
+        if (stage == STAGE_READY) {
+            lastError = "Telegram is already connected. " +
+                "Use Disconnect if you want to log out."
+            return stage
+        }
+        lastError = null
+        val c = client
+        if (c != null) {
+            try {
+                send(TdApi.Close(), timeoutMs = 15_000)
+            } catch (e: Exception) {
+                // Close may race the Closed update; the wait below
+                // is what actually decides.
+            }
+            val deadline = System.currentTimeMillis() + 10_000
+            while (stage != STAGE_CLOSED &&
+                System.currentTimeMillis() < deadline) {
+                Thread.sleep(100)
+            }
+            if (stage != STAGE_CLOSED) {
+                lastError = "Telegram did not close the unfinished " +
+                    "login. Close Aaral, open it again, and tap " +
+                    "Continue login."
+                return stage
+            }
+            client = null
+        }
+        codeInfo = null
+        passwordHint = null
+        passwordRecoveryPattern = null
+        prefs.edit()
+            .putBoolean(PREF_CONNECTED, false)
+            .remove(PREF_CHAT_ID)
+            .remove(PREF_DB_KEY_ENC)
+            .apply()
+        clearProfile()
+        File(context.filesDir, "telegram").deleteRecursively()
+        stage = STAGE_CLOSED
+        return ensureStarted()
     }
 
     fun submitPassword(password: String): String {
@@ -507,7 +715,59 @@ class TelegramBackup(
         while (stage == from && System.currentTimeMillis() < deadline) {
             Thread.sleep(100)
         }
+        if (stage == from && lastError == null) {
+            // Accepted by TDLib but the next step never arrived:
+            // say so instead of silently showing the same screen.
+            lastError = "Telegram did not respond in time. Check " +
+                "your internet connection and try again."
+        }
         return stage
+    }
+
+    /** Stable id for a TDLib code delivery type (UI wording). */
+    private fun codeTypeId(type: TdApi.AuthenticationCodeType?): String =
+        when (type) {
+            is TdApi.AuthenticationCodeTypeTelegramMessage ->
+                "telegramMessage"
+            is TdApi.AuthenticationCodeTypeSms -> "sms"
+            is TdApi.AuthenticationCodeTypeCall -> "call"
+            is TdApi.AuthenticationCodeTypeFlashCall -> "flashCall"
+            is TdApi.AuthenticationCodeTypeMissedCall -> "missedCall"
+            is TdApi.AuthenticationCodeTypeFragment -> "fragment"
+            is TdApi.AuthenticationCodeTypeFirebaseAndroid,
+            is TdApi.AuthenticationCodeTypeFirebaseIos -> "firebase"
+            is TdApi.AuthenticationCodeTypeSmsWord -> "smsWord"
+            is TdApi.AuthenticationCodeTypeSmsPhrase -> "smsPhrase"
+            else -> "unknown"
+        }
+
+    private fun codeLength(type: TdApi.AuthenticationCodeType?): Int =
+        when (type) {
+            is TdApi.AuthenticationCodeTypeTelegramMessage -> type.length
+            is TdApi.AuthenticationCodeTypeSms -> type.length
+            is TdApi.AuthenticationCodeTypeCall -> type.length
+            is TdApi.AuthenticationCodeTypeMissedCall -> type.length
+            is TdApi.AuthenticationCodeTypeFragment -> type.length
+            is TdApi.AuthenticationCodeTypeFirebaseAndroid -> type.length
+            is TdApi.AuthenticationCodeTypeFirebaseIos -> type.length
+            else -> 0
+        }
+
+    /** Pattern/prefix/first-letter detail some code types carry. */
+    private fun codeExtra(
+        type: TdApi.AuthenticationCodeType?
+    ): String? = when (type) {
+        is TdApi.AuthenticationCodeTypeFlashCall ->
+            type.pattern?.trim()?.ifEmpty { null }
+        is TdApi.AuthenticationCodeTypeMissedCall ->
+            type.phoneNumberPrefix?.trim()?.ifEmpty { null }
+        is TdApi.AuthenticationCodeTypeFragment ->
+            type.url?.trim()?.ifEmpty { null }
+        is TdApi.AuthenticationCodeTypeSmsWord ->
+            type.firstLetter?.trim()?.ifEmpty { null }
+        is TdApi.AuthenticationCodeTypeSmsPhrase ->
+            type.firstWord?.trim()?.ifEmpty { null }
+        else -> null
     }
 
     /** Disconnect: log out, wipe session and stored credentials. */
@@ -537,6 +797,9 @@ class TelegramBackup(
             client = null
         }
         stage = STAGE_CLOSED
+        codeInfo = null
+        passwordHint = null
+        passwordRecoveryPattern = null
         // Identity + cached profile photo go with the session.
         clearProfile()
         File(context.filesDir, "telegram").deleteRecursively()
@@ -822,7 +1085,7 @@ class TelegramBackup(
         const val STAGE_CLOSED = "closed"
         const val STAGE_ERROR = "error"
 
-        private const val APP_VERSION = "0.6.3"
+        private const val APP_VERSION = "0.6.4"
         private val AAD = "aaral-telegram".toByteArray(Charsets.UTF_8)
 
         private const val PREF_API_ID_ENC = "telegram_api_id_enc"
