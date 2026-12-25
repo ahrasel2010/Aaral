@@ -6,17 +6,31 @@ no account, no ads, no analytics. The vault works fully without a
 network; the only online features are the optional Google Drive and
 Telegram backups you can connect in Settings (see below). The app UI is in English.
 
-**Logo (v0.3.4):** a bold gold "A" on deep navy, its triangular counter
-holding a keyhole — the initial itself is the vault door. One flat
-colour, no text, readable at small sizes; used for the adaptive
-launcher icon (with monochrome themed-icon support), legacy mipmaps,
-and the in-app logo mark.
+**Logo (v0.6.7):** a blue glass shield with a glowing cyan rim holding
+a bold gold "A" whose body holds a keyhole — the initial itself is the
+vault door, behind a shield — on deep navy. No text; the A and keyhole
+stay readable at 48px. Used for the adaptive launcher icon (raster
+foreground rendered from the final artwork, deep-navy gradient
+background, monochrome themed-icon silhouette), the round icon, legacy
+mipmaps, the Play Store 512×512 icon, and the in-app logo mark (PIN
+screens, home header, Settings/About), which embeds the same artwork
+as base64 WebP in `lib/logo_image.dart`. A flat vector version of the
+shield/A/keyhole is the adaptive-icon fallback where the raster
+foreground is absent. The Calculator/Notes/Weather disguise icons are
+unchanged.
 
-**Status: v0.6.6 test build (phase 6: Telegram backup).** This is an early, unaudited build for
+**Status: v0.6.7 test build (phase 6: Telegram backup).** This is an early, unaudited build for
 testing. Do not store your only copy of critical documents (NID,
 passport, etc.) in it yet. See "Limitations" below.
 
-**v0.6.6:** bug-fix build from a full audit. (1) **Photo/PDF swipe
+**v0.6.7:** new logo (see above) everywhere the old gold-A mark was:
+adaptive icon foreground/background, round icon, legacy mipmaps at
+every density, monochrome themed icon, Play Store 512×512 icon, and
+the in-app mark on the PIN screens, home header and Settings/About.
+No behaviour, permission, package or signing change; installs over
+v0.6.6 with vault data intact. Still to confirm on the phone: the
+launcher icon's real look under the HyperOS mask and the themed-icon
+tint. **v0.6.6:** bug-fix build from a full audit. (1) **Photo/PDF swipe
 was dead on a real phone:** InteractiveViewer's scale recognizer
 claimed the gesture arena on a large first move event (batched
 device events jump past pan slop in one move), so the PageView never

@@ -1,22 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Aaral mark: a bold gold "A" whose triangular counter holds a keyhole —
-     the initial itself is the vault door. Flat, one colour, readable at 48px.
-     Drawn inside the adaptive-icon safe zone (31-77 of the 108 canvas). -->
+<!-- Aaral mark (v0.6.7): a blue glass shield holding a bold gold "A"
+     whose body holds a keyhole — the initial itself is the vault door,
+     behind a shield. This flat vector is the fallback; density-specific
+     PNG foregrounds (rendered from the final logo artwork) are used
+     where present. Drawn inside the adaptive-icon safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- A frame with triangular counter (even-odd cut-out) -->
+    <!-- shield body -->
     <path
-        android:pathData="M54,31 L77,77 L66.88,77 L62.74,66.88 L45.26,66.88 L41.12,77 L31,77 Z M54,45.26 L59.06,58.14 L48.94,58.14 Z"
-        android:fillColor="#E3B778"
-        android:fillType="evenOdd"/>
-    <!-- keyhole inside the counter -->
+        android:pathData="M54,25 C62,30.5 71,33.5 79,35.5 L79,56 C79,69 68.5,79 54,85.5 C39.5,79 29,69 29,56 L29,35.5 C37,33.5 46,30.5 54,25 Z"
+        android:fillColor="#0B2A5E"
+        android:strokeColor="#22D3EE"
+        android:strokeWidth="2.4"/>
+    <!-- inner glass layer -->
     <path
-        android:pathData="M54,51.7 m-2.53,0 a2.53,2.53 0 1,0 5.06,0 a2.53,2.53 0 1,0 -5.06,0"
-        android:fillColor="#E3B778"/>
+        android:pathData="M54,30.5 C60.5,35 68,37.5 74.5,39 L74.5,55.5 C74.5,66 66,74.5 54,80 C42,74.5 33.5,66 33.5,55.5 L33.5,39 C40,37.5 47.5,35 54,30.5 Z"
+        android:fillColor="#0E3572"
+        android:strokeColor="#6638BDF8"
+        android:strokeWidth="1.4"/>
+    <!-- gold A -->
     <path
-        android:pathData="M52.85,53.54 L55.15,53.54 L55.84,61.36 L52.16,61.36 Z"
-        android:fillColor="#E3B778"/>
+        android:pathData="M46.5,43 L61.5,43 L70,68 L60.5,68 L58.2,61.5 L49.8,61.5 L47.5,68 L38,68 Z"
+        android:fillColor="#E8B95C"/>
+    <!-- keyhole cut into the A -->
+    <path
+        android:pathData="M54,49.6 m-2.7,0 a2.7,2.7 0 1,0 5.4,0 a2.7,2.7 0 1,0 -5.4,0"
+        android:fillColor="#0B2A5E"/>
+    <path
+        android:pathData="M52.7,51.2 L55.3,51.2 L56,58.6 L52,58.6 Z"
+        android:fillColor="#0B2A5E"/>
 </vector>

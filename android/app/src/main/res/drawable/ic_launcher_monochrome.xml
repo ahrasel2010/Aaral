@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Aaral themed (monochrome) icon (v0.6.7): shield silhouette with
+     the "A" cut out and the keyhole filled back in, one colour so the
+     system can tint it. Same geometry as the foreground vector. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M54,25 C62,30.5 71,33.5 79,35.5 L79,56 C79,69 68.5,79 54,85.5 C39.5,79 29,69 29,56 L29,35.5 C37,33.5 46,30.5 54,25 Z M46.5,43 L61.5,43 L70,68 L60.5,68 L58.2,61.5 L49.8,61.5 L47.5,68 L38,68 Z"
+        android:fillColor="#000000"
+        android:fillType="evenOdd"/>
+    <path
+        android:pathData="M54,49.6 m-2.7,0 a2.7,2.7 0 1,0 5.4,0 a2.7,2.7 0 1,0 -5.4,0"
+        android:fillColor="#000000"/>
+    <path
+        android:pathData="M52.7,51.2 L55.3,51.2 L56,58.6 L52,58.6 Z"
+        android:fillColor="#000000"/>
+</vector>

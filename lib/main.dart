@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show base64Decode;
 import 'dart:io' show File;
 import 'dart:math' as math;
 
@@ -6,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'logo_image.dart';
 import 'user_guide.dart';
 
 void main() {
@@ -4204,69 +4206,118 @@ class _GradientBackground extends StatelessWidget {
   }
 }
 
-/// The Aaral mark: a bold gold "A" whose triangular counter holds a
-/// keyhole — the initial itself is the vault door. Matches the launcher icon.
+/// The Aaral mark (v0.6.7): a blue glass shield holding a bold gold
+/// "A" whose body holds a keyhole — the initial itself is the vault
+/// door, behind a shield. Same artwork as the launcher icon, embedded
+/// as base64 WebP (see logo_image.dart); the flat painter below is
+/// only a fallback if decoding ever fails.
 class _LogoMark extends StatelessWidget {
   final double size;
   const _LogoMark({this.size = 84});
 
+  static final _bytes = base64Decode(kAaralLogoWebpBase64);
+
   @override
   Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(size * 0.24);
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: _kBg,
-        borderRadius: BorderRadius.circular(size * 0.24),
-        border: Border.all(color: _kAccent.withValues(alpha: 0.35)),
+        color: const Color(0xFF05082B),
+        borderRadius: radius,
+        border: Border.all(
+          color: const Color(0xFF22D3EE).withValues(alpha: 0.35),
+        ),
         boxShadow: [
           BoxShadow(
-            color: _kAccent.withValues(alpha: 0.22),
+            color: const Color(0xFF0EA5E9).withValues(alpha: 0.28),
             blurRadius: 24,
             spreadRadius: 1,
             offset: const Offset(0, 8),
           ),
         ],
       ),
-      child: CustomPaint(painter: _AaralMarkPainter()),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Image.memory(
+          _bytes,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.medium,
+          errorBuilder: (context, error, stackTrace) =>
+              CustomPaint(painter: _AaralMarkPainter()),
+        ),
+      ),
     );
   }
 }
 
+/// Flat fallback for [_LogoMark]: blue shield, gold "A", keyhole.
 class _AaralMarkPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    final pad = size.width * 0.20;
-    final s = (size.width - pad * 2) / 100;
-    Offset p(double x, double y) => Offset(pad + x * s, pad + y * s);
-    final gold = Paint()..color = _kAccent;
+    final s = size.width / 108;
+    Offset p(double x, double y) => Offset(x * s, y * s);
 
-    // A frame with triangular counter.
-    final frame = Path()
-      ..moveTo(p(50, 0).dx, p(50, 0).dy)
-      ..lineTo(p(100, 100).dx, p(100, 100).dy)
-      ..lineTo(p(78, 100).dx, p(78, 100).dy)
-      ..lineTo(p(69, 78).dx, p(69, 78).dy)
-      ..lineTo(p(31, 78).dx, p(31, 78).dy)
-      ..lineTo(p(22, 100).dx, p(22, 100).dy)
-      ..lineTo(p(0, 100).dx, p(0, 100).dy)
-      ..close()
-      ..moveTo(p(50, 31).dx, p(50, 31).dy)
-      ..lineTo(p(61, 59).dx, p(61, 59).dy)
-      ..lineTo(p(39, 59).dx, p(39, 59).dy)
-      ..close()
-      ..fillType = PathFillType.evenOdd;
-    canvas.drawPath(frame, gold);
+    Path shield(double inset) {
+      final l = 29 + inset, r = 79 - inset, t = 25 + inset * 1.2;
+      final b = 85.5 - inset * 1.2;
+      return Path()
+        ..moveTo(p(54, t).dx, p(54, t).dy)
+        ..cubicTo(p(62, t + 5).dx, p(62, t + 5).dy, p(71, t + 8).dx,
+            p(71, t + 8).dy, p(r, t + 10.5).dx, p(r, t + 10.5).dy)
+        ..lineTo(p(r, 56).dx, p(r, 56).dy)
+        ..cubicTo(p(r, 69).dx, p(r, 69).dy, p(68.5, 79).dx, p(68.5, 79).dy,
+            p(54, b).dx, p(54, b).dy)
+        ..cubicTo(p(39.5, 79).dx, p(39.5, 79).dy, p(l, 69).dx, p(l, 69).dy,
+            p(l, 56).dx, p(l, 56).dy)
+        ..lineTo(p(l, t + 10.5).dx, p(l, t + 10.5).dy)
+        ..cubicTo(p(37, t + 8).dx, p(37, t + 8).dy, p(46, t + 5).dx,
+            p(46, t + 5).dy, p(54, t).dx, p(54, t).dy)
+        ..close();
+    }
 
-    // Keyhole inside the counter.
-    canvas.drawCircle(p(50, 45), 5.5 * s, gold);
-    final stem = Path()
-      ..moveTo(p(47.5, 49).dx, p(47.5, 49).dy)
-      ..lineTo(p(52.5, 49).dx, p(52.5, 49).dy)
-      ..lineTo(p(54, 66).dx, p(54, 66).dy)
-      ..lineTo(p(46, 66).dx, p(46, 66).dy)
+    canvas.drawPath(
+      shield(0),
+      Paint()..color = const Color(0xFF0B2A5E),
+    );
+    canvas.drawPath(
+      shield(0),
+      Paint()
+        ..color = const Color(0xFF22D3EE)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4 * s,
+    );
+    canvas.drawPath(
+      shield(4.5),
+      Paint()..color = const Color(0xFF0E3572),
+    );
+
+    // Gold A.
+    final a = Path()
+      ..moveTo(p(46.5, 43).dx, p(46.5, 43).dy)
+      ..lineTo(p(61.5, 43).dx, p(61.5, 43).dy)
+      ..lineTo(p(70, 68).dx, p(70, 68).dy)
+      ..lineTo(p(60.5, 68).dx, p(60.5, 68).dy)
+      ..lineTo(p(58.2, 61.5).dx, p(58.2, 61.5).dy)
+      ..lineTo(p(49.8, 61.5).dx, p(49.8, 61.5).dy)
+      ..lineTo(p(47.5, 68).dx, p(47.5, 68).dy)
+      ..lineTo(p(38, 68).dx, p(38, 68).dy)
       ..close();
-    canvas.drawPath(stem, gold);
+    canvas.drawPath(a, Paint()..color = const Color(0xFFE8B95C));
+
+    // Keyhole cut into the A.
+    final navy = Paint()..color = const Color(0xFF0B2A5E);
+    canvas.drawCircle(p(54, 49.6), 2.7 * s, navy);
+    final stem = Path()
+      ..moveTo(p(52.7, 51.2).dx, p(52.7, 51.2).dy)
+      ..lineTo(p(55.3, 51.2).dx, p(55.3, 51.2).dy)
+      ..lineTo(p(56, 58.6).dx, p(56, 58.6).dy)
+      ..lineTo(p(52, 58.6).dx, p(52, 58.6).dy)
+      ..close();
+    canvas.drawPath(stem, navy);
   }
 
   @override
