@@ -1,0 +1,67 @@
+name: Emulator tests
+
+on:
+  workflow_dispatch:
+
+jobs:
+  emulator-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      TDLIB_COMMIT: ba53e6aefe05047ca11c476bfad519c5d580e7d5
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Cache TDLib build (tdlib-out)
+        id: tdlib-cache
+        uses: actions/cache@v4
+        with:
+          path: tdlib-out
+          key: tdlib-${{ env.TDLIB_COMMIT }}-x86_64-ndk${{ env.NDK_VERSION }}
+
+      - name: Build TDLib for x86_64 (only on cache miss)
+        if: steps.tdlib-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euxo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;$NDK_VERSION" "cmake;3.22.1" >/dev/null
+          export ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          git clone https://github.com/tdlib/td.git td-src
+          cd td-src
+          git checkout "$TDLIB_COMMIT"
+          cd example/android
+          ./build-openssl.sh "$ANDROID_HOME" "$ANDROID_NDK" '' ''
+          ./build-tdlib.sh "$ANDROID_HOME" "$ANDROID_NDK" '' '' Java 26 x86_64
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p tdlib-out/libs/x86_64
+          find td-src/example/android -name 'tdlib.jar' \
+            -exec cp {} tdlib-out/tdlib.jar \; -quit
+          find td-src/example/android -path '*x86_64*' -name 'libtdjni.so' \
+            -exec cp {} tdlib-out/libs/x86_64/libtdjni.so \; -quit
+          test -f tdlib-out/tdlib.jar
+          test -f tdlib-out/libs/x86_64/libtdjni.so
+          rm -rf td-src
+
+      - name: Flutter pub get + analyze + unit/widget tests
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d
