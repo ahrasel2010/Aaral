@@ -1,6 +1,7 @@
 package app.aaral.vault
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -52,7 +53,7 @@ class VideoPlayerActivity : Activity() {
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "Aaral"
         val isAudio = intent.getBooleanExtra(EXTRA_IS_AUDIO, false)
         if (path == null) {
-            finish()
+            finishWithPlaybackError()
             return
         }
         tempFile = File(path)
@@ -143,7 +144,10 @@ class VideoPlayerActivity : Activity() {
             video.pause()
         }
         video.setOnErrorListener { _, _, _ ->
-            finish()
+            // Report the failure to MainActivity/Dart (v0.6.6) so
+            // the UI says the file could not be played, instead of
+            // the player just vanishing.
+            finishWithPlaybackError()
             true
         }
         // Show controls briefly so play/pause/seek are discoverable.
@@ -174,6 +178,12 @@ class VideoPlayerActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun finishWithPlaybackError() {
+        setResult(RESULT_OK,
+            Intent().putExtra(EXTRA_PLAYBACK_ERROR, true))
+        finish()
+    }
+
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
@@ -182,5 +192,6 @@ class VideoPlayerActivity : Activity() {
         const val EXTRA_TITLE = "title"
         const val EXTRA_IS_AUDIO = "isAudio"
         const val EXTRA_BLOCK_SCREENSHOTS = "blockScreenshots"
+        const val EXTRA_PLAYBACK_ERROR = "playbackError"
     }
 }

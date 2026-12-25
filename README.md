@@ -12,11 +12,49 @@ colour, no text, readable at small sizes; used for the adaptive
 launcher icon (with monochrome themed-icon support), legacy mipmaps,
 and the in-app logo mark.
 
-**Status: v0.6.5 test build (phase 6: Telegram backup).** This is an early, unaudited build for
+**Status: v0.6.6 test build (phase 6: Telegram backup).** This is an early, unaudited build for
 testing. Do not store your only copy of critical documents (NID,
 passport, etc.) in it yet. See "Limitations" below.
 
-**v0.6.5:** bug fix — locking a **document** left the original in
+**v0.6.6:** bug-fix build from a full audit. (1) **Photo/PDF swipe
+was dead on a real phone:** InteractiveViewer's scale recognizer
+claimed the gesture arena on a large first move event (batched
+device events jump past pan slop in one move), so the PageView never
+received the swipe — `panEnabled: false` only returned early after
+already winning. Replaced with a custom scale recognizer that never
+claims a one-finger drag at normal size (a second finger pinch or a
+drag while zoomed still claims), manual focal-anchored transform
+(scale clamp 1–6, viewport clamp, double-tap 2.5×); while zoomed,
+drags pan and page swipe stays blocked. The viewer widget test's
+mock used the wrong method name (`fileBytes` instead of
+`getFileBytes`), so it never exercised the real path — fixed, with
+big-first-move swipe, zoomed-pan/unzoom-swipe, pinch and
+corrupt-image regression tests. (2) PDF page counter is plain
+English digits; a corrupt image shows "This image could not be
+shown" and still swipes; a video/audio playback failure is now
+reported from the native player to Dart and shown in English
+instead of the player closing silently. (3) Replacing the recovery
+key now says plainly that older backups still open with the OLD 24
+words, and a fresh Drive/Telegram re-backup (new recovery slot) is
+scheduled automatically when either is connected. (4) One version
+constant (`AppVersion.VERSION` = 0.6.6) feeds both Settings and
+TDLib (they showed 0.6.2 / 0.6.4). (5) Connected Drive/Telegram
+tiles no longer sit silent with a chevron — tapping shows account
+details; **Restore from Drive is always visible**, connected or
+not, with connect-first steps like Telegram restore. (6) Home back
+behaviour: first clear any multi-selection, then return to the
+Photos tab, then exit. (7) api_id/api_hash and 2FA password dialogs
+are screenshot-blocked even when the Settings screenshot switch is
+off. (8) New manual-only GitHub Actions emulator workflow
+(`.github/workflows/emulator-tests.yml`, workflow_dispatch only —
+never runs on push) builds/caches TDLib for x86_64 and runs an
+integration smoke test (app starts, PIN setup screen) on an API 34
+emulator; it has not been run yet, so its first manual run may need
+runner-image fixes. Vault data, package and signing are unchanged;
+the build installs over v0.6.5. Still to confirm on the
+Xiaomi/HyperOS phone: real-finger swipe/pinch/pan feel, the
+playback-error message with a damaged file, and the scheduled
+re-backup after a recovery-key change. **v0.6.5:** bug fix — locking a **document** left the original in
 the file manager (photos/videos deleted fine). Root causes, all in
 the document delete path: (1) it only tried granted folder access,
 `DocumentsContract.deleteDocument` on the picker URI, and direct
@@ -500,7 +538,7 @@ shared.
 
 Crypto core is pure Kotlin/JVM (`android/app/src/main/kotlin/app/aaral/vault/crypto`
 and `.../vault/`) with unit tests in
-`android/app/src/test/kotlin/app/aaral/vault/` (75 Kotlin tests, plus Flutter widget tests in `test/`) covering
+`android/app/src/test/kotlin/app/aaral/vault/` (113 Kotlin tests, plus 62 Flutter widget tests in `test/`) covering
 roundtrips, wrong PIN, tampering, chunk reordering, truncation, "copied
 to another device" unlock failure, v0.1 → v0.2 index migration against a
 real v0.1 vault fixture, albums, rename/search, PIN change, the biometric
@@ -629,7 +667,7 @@ toolchain was assembled manually under `~/workspace/tools/`:
   retries while pre-fetching any missing Maven artifacts.
 - For the same socket reason, the crypto unit tests were compiled with
   the Kotlin compiler embeddable jar and run directly with JUnitCore
-  (98 tests, all passing; `flutter test` runs the 38 Dart/widget tests) instead of the Gradle test worker. On a normal
+  (113 tests, all passing; `flutter test` runs the 62 Dart/widget tests) instead of the Gradle test worker. On a normal
   machine `./gradlew :app:testDebugUnitTest` runs the same tests.
 - The resulting debug APK is ~151 MB because it is a universal debug
   build (all ABIs + JIT kernel blob). Release/split builds will be far

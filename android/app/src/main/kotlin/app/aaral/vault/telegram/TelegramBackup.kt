@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import android.util.Base64
+import app.aaral.vault.AppVersion
 import app.aaral.vault.crypto.AndroidKeystoreDeviceCipher
 import java.io.File
 import java.io.RandomAccessFile
@@ -512,7 +513,7 @@ class TelegramBackup(
                 "en",
                 Build.MODEL ?: "Android",
                 "Android ${Build.VERSION.RELEASE}",
-                APP_VERSION)) { result ->
+                AppVersion.VERSION)) { result ->
                 if (result is TdApi.Error) {
                     lastError = TelegramBackupLogic.friendlyAuthError(
                         result.message)
@@ -1085,7 +1086,6 @@ class TelegramBackup(
         const val STAGE_CLOSED = "closed"
         const val STAGE_ERROR = "error"
 
-        private const val APP_VERSION = "0.6.4"
         private val AAD = "aaral-telegram".toByteArray(Charsets.UTF_8)
 
         private const val PREF_API_ID_ENC = "telegram_api_id_enc"

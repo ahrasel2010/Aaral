@@ -1,7 +1,7 @@
 name: aaral
 description: "Aaral — offline-core, ad-free privacy vault with optional encrypted Google Drive backup with real AES-256 encryption."
 publish_to: 'none'
-version: 0.6.5+17
+version: 0.6.6+18
 
 environment:
   sdk: ^3.14.3
@@ -13,6 +13,8 @@ dependencies:
 
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  integration_test:
     sdk: flutter
 
 flutter:

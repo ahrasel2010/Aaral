@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show File;
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -470,9 +471,7 @@ class ImportResult {
 /// implying the files now exist only inside the vault.
 (String, bool) lockCompletion(ImportResult r) {
   if (r.imported <= 0) return ('Could not lock', false);
-  final failedSuffix = r.failed > 0
-      ? ' (${r.failed} could not be locked)'
-      : '';
+  final failedSuffix = r.failed > 0 ? ' (${r.failed} could not be locked)' : '';
   return switch (r.deleteStatus) {
     'deleted' => (
       'Locked safely — originals deleted$failedSuffix',
@@ -2080,10 +2079,14 @@ Future<Map<String, dynamic>?> showTelegramPasswordDialog(
 ) => showDialog<Map<String, dynamic>>(
   context: context,
   barrierDismissible: false,
-  builder: (_) => TelegramPasswordDialog(
-    info: info,
-    onSubmitPassword: vault.telegramSubmitPassword,
-    onStartOver: vault.telegramRestartLogin,
+  // The 2FA password is a credential: screenshots stay blocked here
+  // even when the Settings screenshot switch is off (v0.6.6).
+  builder: (_) => SensitiveScreenGuard(
+    child: TelegramPasswordDialog(
+      info: info,
+      onSubmitPassword: vault.telegramSubmitPassword,
+      onStartOver: vault.telegramRestartLogin,
+    ),
   ),
 );
 
@@ -3287,41 +3290,45 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       bool obscure = false,
       TextInputType keyboard = TextInputType.text,
       String initial = '',
+      bool sensitive = false,
     }) {
       final controller = TextEditingController(text: initial);
-      return showDialog<String>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(title),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(body),
-              const SizedBox(height: 14),
-              TextField(
-                controller: controller,
-                obscureText: obscure,
-                keyboardType: keyboard,
-                autocorrect: false,
-                decoration: InputDecoration(
-                  labelText: label,
-                  border: const OutlineInputBorder(),
-                ),
+      final dialog = AlertDialog(
+        title: Text(title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(body),
+            const SizedBox(height: 14),
+            TextField(
+              controller: controller,
+              obscureText: obscure,
+              keyboardType: keyboard,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: label,
+                border: const OutlineInputBorder(),
               ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, controller.text.trim()),
-              child: const Text('Continue'),
             ),
           ],
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('Continue'),
+          ),
+        ],
+      );
+      return showDialog<String>(
+        context: context,
+        // api_id/api_hash entry stays screenshot-blocked (v0.6.6).
+        builder: (context) =>
+            sensitive ? SensitiveScreenGuard(child: dialog) : dialog,
       );
     }
 
@@ -3340,6 +3347,7 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
             'your backup.',
         'api_id',
         keyboard: TextInputType.number,
+        sensitive: true,
       );
       if (apiId == null || apiId.isEmpty || !mounted) return;
       final apiHash = await ask(
@@ -3347,6 +3355,7 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
         'Now paste the api_hash from my.telegram.org.',
         'api_hash',
         obscure: true,
+        sensitive: true,
       );
       if (apiHash == null || apiHash.isEmpty || !mounted) return;
       r = await showProgressWhile(
@@ -4804,6 +4813,30 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _tab = 0;
 
+  /// Tabs (Photos/Videos/Documents) whose grid currently has a
+  /// multi-selection, reported by each ItemGrid (v0.6.6 back
+  /// behaviour). [_clearSelectionSignal] tells every grid to drop
+  /// its selection.
+  final Set<int> _selectingTabs = {};
+  final ValueNotifier<int> _clearSelectionSignal = ValueNotifier<int>(0);
+
+  @override
+  void dispose() {
+    _clearSelectionSignal.dispose();
+    super.dispose();
+  }
+
+  void _onSelectingChanged(int tab, bool selecting) {
+    if (!mounted) return;
+    setState(() {
+      if (selecting) {
+        _selectingTabs.add(tab);
+      } else {
+        _selectingTabs.remove(tab);
+      }
+    });
+  }
+
   Future<void> _createAlbum() async {
     final album = await createAlbumFlow(context, widget.vault);
     if (album != null) await widget.onReload();
@@ -4811,104 +4844,123 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [_LogoMark(size: 34), SizedBox(width: 11), Text('Aaral')],
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 14),
-            child: Material(
-              color: _kSurface,
-              shape: const CircleBorder(
-                side: BorderSide(color: _kBorder, width: 0.8),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: IconButton(
-                tooltip: 'Lock now',
-                icon: const Icon(Icons.lock_outline_rounded, size: 21),
-                color: _kAccent,
-                onPressed: widget.onLock,
+    // Back behaviour (v0.6.6): first clear any multi-selection, then
+    // return to the Photos tab, and only then exit the app. Viewer
+    // and dialog routes keep their own back handling.
+    return PopScope(
+      canPop: _selectingTabs.isEmpty && _tab == 0,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        if (_selectingTabs.isNotEmpty) {
+          _clearSelectionSignal.value++;
+        } else if (_tab != 0) {
+          setState(() => _tab = 0);
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [_LogoMark(size: 34), SizedBox(width: 11), Text('Aaral')],
+          ),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 14),
+              child: Material(
+                color: _kSurface,
+                shape: const CircleBorder(
+                  side: BorderSide(color: _kBorder, width: 0.8),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: IconButton(
+                  tooltip: 'Lock now',
+                  icon: const Icon(Icons.lock_outline_rounded, size: 21),
+                  color: _kAccent,
+                  onPressed: widget.onLock,
+                ),
               ),
             ),
-          ),
-        ],
-      ),
-      body: IndexedStack(
-        index: _tab,
-        children: [
-          for (final category in VaultCategory.values)
-            _VaultTab(
+          ],
+        ),
+        body: IndexedStack(
+          index: _tab,
+          children: [
+            for (final (index, category) in VaultCategory.values.indexed)
+              _VaultTab(
+                vault: widget.vault,
+                category: category,
+                items: widget.items
+                    .where((i) => i.category == category)
+                    .toList(),
+                totalCount: widget.items.length,
+                albums: widget.albums,
+                thumbCache: widget.thumbCache,
+                onReload: widget.onReload,
+                onImport: () => widget.onImport(),
+                clearSelectionSignal: _clearSelectionSignal,
+                onSelectingChanged: (selecting) =>
+                    _onSelectingChanged(index, selecting),
+              ),
+            _AlbumsTab(
               vault: widget.vault,
-              category: category,
-              items: widget.items.where((i) => i.category == category).toList(),
-              totalCount: widget.items.length,
+              items: widget.items,
               albums: widget.albums,
               thumbCache: widget.thumbCache,
               onReload: widget.onReload,
-              onImport: () => widget.onImport(),
+              onImport: widget.onImport,
+              onCreateAlbum: _createAlbum,
             ),
-          _AlbumsTab(
-            vault: widget.vault,
-            items: widget.items,
-            albums: widget.albums,
-            thumbCache: widget.thumbCache,
-            onReload: widget.onReload,
-            onImport: widget.onImport,
-            onCreateAlbum: _createAlbum,
-          ),
-          _SettingsTab(
-            vault: widget.vault,
-            settings: widget.settings,
-            biometric: widget.biometric,
-            onSettingsChanged: widget.onSettingsChanged,
-            onReload: widget.onReload,
-            onLock: widget.onLock,
-          ),
-        ],
-      ),
-      floatingActionButton: switch (_tab) {
-        0 || 1 || 2 => FloatingActionButton.extended(
-          onPressed: () => widget.onImport(),
-          icon: const Icon(Icons.add_rounded),
-          label: const Text(
-            'Lock',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-        ),
-        3 => FloatingActionButton.extended(
-          onPressed: _createAlbum,
-          icon: const Icon(Icons.create_new_folder_outlined),
-          label: const Text(
-            'New album',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-        ),
-        _ => null,
-      },
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
-        destinations: [
-          for (final category in VaultCategory.values)
-            NavigationDestination(
-              icon: Icon(category.icon),
-              selectedIcon: Icon(category.selectedIcon),
-              label: category.label,
+            _SettingsTab(
+              vault: widget.vault,
+              settings: widget.settings,
+              biometric: widget.biometric,
+              onSettingsChanged: widget.onSettingsChanged,
+              onReload: widget.onReload,
+              onLock: widget.onLock,
             ),
-          const NavigationDestination(
-            icon: Icon(Icons.photo_library_outlined),
-            selectedIcon: Icon(Icons.photo_library_rounded),
-            label: 'Albums',
+          ],
+        ),
+        floatingActionButton: switch (_tab) {
+          0 || 1 || 2 => FloatingActionButton.extended(
+            onPressed: () => widget.onImport(),
+            icon: const Icon(Icons.add_rounded),
+            label: const Text(
+              'Lock',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings_rounded),
-            label: 'Settings',
+          3 => FloatingActionButton.extended(
+            onPressed: _createAlbum,
+            icon: const Icon(Icons.create_new_folder_outlined),
+            label: const Text(
+              'New album',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
           ),
-        ],
+          _ => null,
+        },
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _tab,
+          onDestinationSelected: (i) => setState(() => _tab = i),
+          destinations: [
+            for (final category in VaultCategory.values)
+              NavigationDestination(
+                icon: Icon(category.icon),
+                selectedIcon: Icon(category.selectedIcon),
+                label: category.label,
+              ),
+            const NavigationDestination(
+              icon: Icon(Icons.photo_library_outlined),
+              selectedIcon: Icon(Icons.photo_library_rounded),
+              label: 'Albums',
+            ),
+            const NavigationDestination(
+              icon: Icon(Icons.settings_outlined),
+              selectedIcon: Icon(Icons.settings_rounded),
+              label: 'Settings',
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -4929,6 +4981,10 @@ class _VaultTab extends StatefulWidget {
   final Future<void> Function() onReload;
   final VoidCallback onImport;
 
+  /// Home back-behaviour plumbing (v0.6.6), forwarded to ItemGrid.
+  final ValueNotifier<int>? clearSelectionSignal;
+  final ValueChanged<bool>? onSelectingChanged;
+
   const _VaultTab({
     required this.vault,
     required this.category,
@@ -4938,6 +4994,8 @@ class _VaultTab extends StatefulWidget {
     required this.thumbCache,
     required this.onReload,
     required this.onImport,
+    this.clearSelectionSignal,
+    this.onSelectingChanged,
   });
 
   @override
@@ -5073,6 +5131,8 @@ class _VaultTabState extends State<_VaultTab> {
                   albums: widget.albums,
                   thumbCache: widget.thumbCache,
                   onChanged: widget.onReload,
+                  clearSelectionSignal: widget.clearSelectionSignal,
+                  onSelectingChanged: widget.onSelectingChanged,
                 ),
         ),
       ],
@@ -5786,7 +5846,7 @@ class _SettingsTab extends StatelessWidget {
     _ => 'Something went wrong with Google Drive. Try again.',
   };
 
-  Future<void> _driveConnectFlow(BuildContext context) async {
+  Future<bool> _driveConnectFlow(BuildContext context) async {
     String? clientId;
     if (!settings.driveConfigured) {
       final controller = TextEditingController();
@@ -5832,13 +5892,15 @@ class _SettingsTab extends StatelessWidget {
           ],
         ),
       );
-      if (entered == null || entered.isEmpty || !context.mounted) return;
+      if (entered == null || entered.isEmpty || !context.mounted) {
+        return false;
+      }
       clientId = entered;
     }
     showSnack(context, 'Opening Google sign-in...');
     final connect = await vault.driveConnect(clientId: clientId);
     await onSettingsChanged();
-    if (!context.mounted) return;
+    if (!context.mounted) return connect.status == 'ok';
     showSnack(
       context,
       connect.status == 'ok'
@@ -5852,6 +5914,32 @@ class _SettingsTab extends StatelessWidget {
                       'delete files.')
           : _driveStatusMessage(connect.status),
       duration: const Duration(seconds: 7),
+    );
+    return connect.status == 'ok';
+  }
+
+  /// Details for the connected Drive tile (v0.6.6): which account,
+  /// when it last backed up, and how automatic backup behaves.
+  Future<void> _driveAccountDetailsFlow(BuildContext context) async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.cloud_done_outlined, color: _kAccent, size: 34),
+        title: const Text('Google Drive connected'),
+        content: Text(
+          'Account: ${settings.driveEmail ?? 'not known yet'}\n'
+          '${settings.driveLastBackupMs > 0 ? 'Last backup: ${formatDateTime(settings.driveLastBackupMs)}' : 'No backup uploaded yet.'}\n\n'
+          'The encrypted backup syncs automatically after you '
+          'lock, unlock or delete files. Only your 24-word '
+          'recovery key can open it — Google cannot read it.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -5880,7 +5968,50 @@ class _SettingsTab extends StatelessWidget {
     );
   }
 
+  /// Restore entry point (v0.6.6): always reachable from the Drive
+  /// backup section, connected or not — like Telegram restore. When
+  /// Drive is not connected, tapping explains the steps, runs the
+  /// connect/sign-in flow, then continues to the recovery key.
   Future<void> _driveRestoreFlow(BuildContext context) async {
+    if (!settings.driveConnected) {
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          icon: const Icon(
+            Icons.cloud_download_outlined,
+            color: _kAccent,
+            size: 34,
+          ),
+          title: const Text('Restore from Drive'),
+          content: const Text(
+            '1. Connect Google Drive: tap Continue below and sign '
+            'in to the Google account that holds your backup.\n'
+            '2. Enter your 24-word recovery key, then set a PIN '
+            'for this phone.\n'
+            '3. Aaral downloads the backup from your Drive and '
+            'restores it.\n\n'
+            'Warning: restoring replaces the current vault — its '
+            'PIN and every file locked in it — with the files from '
+            'the backup. This cannot be undone. If the backup or '
+            'the recovery key is wrong, nothing changes.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Connect Drive'),
+            ),
+          ],
+        ),
+      );
+      if (go != true || !context.mounted) return;
+      final connected = await _driveConnectFlow(context);
+      if (!connected || !context.mounted) return;
+    }
+    if (!context.mounted) return;
     final phrase = await Navigator.push<String>(
       context,
       MaterialPageRoute(
@@ -6081,42 +6212,80 @@ class _SettingsTab extends StatelessWidget {
     bool obscure = false,
     TextInputType keyboard = TextInputType.text,
     String initial = '',
+    bool sensitive = false,
   }) {
     final controller = TextEditingController(text: initial);
     return showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(body),
-            const SizedBox(height: 16),
-            TextField(
-              controller: controller,
-              obscureText: obscure,
-              keyboardType: keyboard,
-              autocorrect: false,
-              decoration: InputDecoration(
-                labelText: label,
-                hintText: hint,
-                border: const OutlineInputBorder(),
+      // api_id/api_hash entry is screenshot-blocked even when the
+      // Settings screenshot switch is off (v0.6.6).
+      builder: (context) => sensitive
+          ? SensitiveScreenGuard(
+              child: _telegramInputDialog(
+                context,
+                controller,
+                title,
+                body,
+                label,
+                hint,
+                obscure,
+                keyboard,
               ),
+            )
+          : _telegramInputDialog(
+              context,
+              controller,
+              title,
+              body,
+              label,
+              hint,
+              obscure,
+              keyboard,
             ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
-            child: const Text('Continue'),
+    );
+  }
+
+  Widget _telegramInputDialog(
+    BuildContext context,
+    TextEditingController controller,
+    String title,
+    String body,
+    String label,
+    String hint,
+    bool obscure,
+    TextInputType keyboard,
+  ) {
+    return AlertDialog(
+      title: Text(title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(body),
+          const SizedBox(height: 16),
+          TextField(
+            controller: controller,
+            obscureText: obscure,
+            keyboardType: keyboard,
+            autocorrect: false,
+            decoration: InputDecoration(
+              labelText: label,
+              hintText: hint,
+              border: const OutlineInputBorder(),
+            ),
           ),
         ],
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, controller.text.trim()),
+          child: const Text('Continue'),
+        ),
+      ],
     );
   }
 
@@ -6144,6 +6313,7 @@ class _SettingsTab extends StatelessWidget {
         label: 'api_id',
         hint: 'e.g. 12345678',
         keyboard: TextInputType.number,
+        sensitive: true,
       );
       if (apiId == null || apiId.isEmpty || !context.mounted) return false;
       final apiHash = await _telegramTextDialog(
@@ -6152,6 +6322,7 @@ class _SettingsTab extends StatelessWidget {
         body: 'Now paste the api_hash from my.telegram.org.',
         label: 'api_hash',
         obscure: true,
+        sensitive: true,
       );
       if (apiHash == null || apiHash.isEmpty || !context.mounted) return false;
       r = await showProgressWhile(
@@ -6265,6 +6436,37 @@ class _SettingsTab extends StatelessWidget {
         showSnack(context, error, duration: const Duration(seconds: 6));
       }
     }
+  }
+
+  /// Details for the connected Telegram tile (v0.6.6): which
+  /// account, when it last backed up, and where the backup lives.
+  Future<void> _telegramAccountDetailsFlow(BuildContext context) async {
+    final details = telegramAccountDetails(
+      username: settings.telegramAccountUsername,
+      phone: settings.telegramAccountPhone,
+    );
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.send_rounded, color: _kAccent, size: 34),
+        title: const Text('Telegram connected'),
+        content: Text(
+          'Account: ${settings.telegramAccountName ?? 'Telegram account'}'
+          '${details == null ? '' : ' ($details)'}\n'
+          '${settings.telegramLastBackupMs > 0 ? 'Last backup: ${formatDateTime(settings.telegramLastBackupMs)}' : 'No backup uploaded yet.'}\n\n'
+          'The encrypted backup syncs automatically to your '
+          'private Aaral Backup channel after you lock, unlock '
+          'or delete files. Only your 24-word recovery key can '
+          'open it — Telegram cannot read it.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _telegramBackupFlow(BuildContext context) async {
@@ -6493,8 +6695,13 @@ class _SettingsTab extends StatelessWidget {
           builder: (_) => const _SinglePinScreen(
             title: 'Verify your PIN',
             subtitle:
-                'Replacing the recovery key makes the old 24 words '
-                'useless. Enter your PIN to continue.',
+                'Replacing the recovery key: the new 24 words will '
+                'open this vault from now on. Backups made before '
+                'the change still open with the OLD 24 words — keep '
+                'them until a fresh backup is made. If Drive or '
+                'Telegram backup is connected, a fresh backup with '
+                'the new key is scheduled automatically. Enter your '
+                'PIN to continue.',
           ),
         ),
       );
@@ -6514,7 +6721,21 @@ class _SettingsTab extends StatelessWidget {
     if (done == true) {
       await onSettingsChanged();
       if (context.mounted) {
-        showSnack(context, 'Recovery key is set up. Keep the words safe.');
+        // The native side schedules a fresh Drive/Telegram backup
+        // (new recovery slot) whenever one is connected; older
+        // backups still need the old words (v0.6.6).
+        final cloud = settings.driveConnected || settings.telegramConnected;
+        showSnack(
+          context,
+          cloud
+              ? 'Recovery key is set up. Keep the new words safe. '
+                    'A fresh cloud backup with the new key is '
+                    'scheduled; older backups still open with the '
+                    'old words.'
+              : 'Recovery key is set up. Keep the words safe. '
+                    'Older backups still open with the old words.',
+          duration: const Duration(seconds: 8),
+        );
       }
     }
   }
@@ -7047,8 +7268,11 @@ class _SettingsTab extends StatelessWidget {
                 trailing: const Icon(Icons.chevron_right, color: _kMuted),
                 // Connected but email not learned yet (connected
                 // before v0.6.1): tapping re-checks the account.
+                // Connected with a known email: tapping shows the
+                // account details — never a silent dead tile
+                // (v0.6.6).
                 onTap: settings.driveConnected && settings.driveEmail != null
-                    ? null
+                    ? () => _driveAccountDetailsFlow(context)
                     : () => _driveConnectFlow(context),
               ),
               if (settings.driveConnected) ...[
@@ -7061,17 +7285,6 @@ class _SettingsTab extends StatelessWidget {
                   ),
                   trailing: const Icon(Icons.chevron_right, color: _kMuted),
                   onTap: () => _driveBackupFlow(context),
-                ),
-                const Divider(height: 1, indent: 16, endIndent: 16),
-                ListTile(
-                  leading: const Icon(Icons.cloud_download_outlined),
-                  title: const Text('Restore from Drive'),
-                  subtitle: const Text(
-                    'Replace this vault with the Drive backup '
-                    '(recovery key required)',
-                  ),
-                  trailing: const Icon(Icons.chevron_right, color: _kMuted),
-                  onTap: () => _driveRestoreFlow(context),
                 ),
                 const Divider(height: 1, indent: 16, endIndent: 16),
                 ListTile(
@@ -7092,6 +7305,31 @@ class _SettingsTab extends StatelessWidget {
                   onTap: () => _driveDisconnectFlow(context),
                 ),
               ],
+              // Restore is always visible here (v0.6.6) — connected
+              // or not, like Telegram restore. When Drive is not
+              // connected, tapping explains the steps and goes
+              // through connect/sign-in first.
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              ListTile(
+                leading: const Icon(
+                  Icons.cloud_download_outlined,
+                  color: _kAccent,
+                ),
+                title: const Text(
+                  'Restore from Drive',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: Text(
+                  settings.driveConnected
+                      ? 'Replace this vault with the Drive backup '
+                            '(recovery key required)'
+                      : 'Connect Google Drive to restore your '
+                            'backup — tap to connect first, then '
+                            'enter your recovery key',
+                ),
+                trailing: const Icon(Icons.chevron_right, color: _kMuted),
+                onTap: () => _driveRestoreFlow(context),
+              ),
             ],
           ),
           const SizedBox(height: 18),
@@ -7151,8 +7389,10 @@ class _SettingsTab extends StatelessWidget {
                             'account, this backup is lost with it.',
                 ),
                 trailing: const Icon(Icons.chevron_right, color: _kMuted),
+                // Connected: tapping shows the account details —
+                // never a silent dead tile (v0.6.6).
                 onTap: settings.telegramConnected
-                    ? null
+                    ? () => _telegramAccountDetailsFlow(context)
                     : () => _telegramConnectFlow(context),
               ),
               if (settings.telegramConfigured)
@@ -7733,6 +7973,12 @@ class ItemGrid extends StatefulWidget {
   final Map<String, Future<Uint8List?>> thumbCache;
   final Future<void> Function() onChanged;
 
+  /// Home back behaviour (v0.6.6): when this signal ticks, drop the
+  /// multi-selection; [onSelectingChanged] reports whether a
+  /// selection exists so Home knows back must clear it first.
+  final ValueNotifier<int>? clearSelectionSignal;
+  final ValueChanged<bool>? onSelectingChanged;
+
   const ItemGrid({
     super.key,
     required this.vault,
@@ -7740,6 +7986,8 @@ class ItemGrid extends StatefulWidget {
     required this.albums,
     required this.thumbCache,
     required this.onChanged,
+    this.clearSelectionSignal,
+    this.onSelectingChanged,
   });
 
   @override
@@ -7748,8 +7996,42 @@ class ItemGrid extends StatefulWidget {
 
 class _ItemGridState extends State<ItemGrid> {
   final Set<String> _selected = {};
+  bool _reportedSelecting = false;
 
   bool get _selecting => _selected.isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.clearSelectionSignal?.addListener(_clearSelection);
+  }
+
+  @override
+  void didUpdateWidget(ItemGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.clearSelectionSignal != widget.clearSelectionSignal) {
+      oldWidget.clearSelectionSignal?.removeListener(_clearSelection);
+      widget.clearSelectionSignal?.addListener(_clearSelection);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.clearSelectionSignal?.removeListener(_clearSelection);
+    super.dispose();
+  }
+
+  void _clearSelection() {
+    if (_selected.isEmpty) return;
+    setState(_selected.clear);
+    _reportSelecting();
+  }
+
+  void _reportSelecting() {
+    if (_selecting == _reportedSelecting) return;
+    _reportedSelecting = _selecting;
+    widget.onSelectingChanged?.call(_selecting);
+  }
 
   Future<void> _open(VaultItem item) async {
     final changed = await Navigator.push<bool>(
@@ -7771,6 +8053,7 @@ class _ItemGridState extends State<ItemGrid> {
     setState(() {
       if (!_selected.remove(item.id)) _selected.add(item.id);
     });
+    _reportSelecting();
   }
 
   List<VaultItem> get _selectedItems =>
@@ -7785,7 +8068,10 @@ class _ItemGridState extends State<ItemGrid> {
       widget.thumbCache,
       widget.onChanged,
     );
-    if (ok && mounted) setState(_selected.clear);
+    if (ok && mounted) {
+      setState(_selected.clear);
+      _reportSelecting();
+    }
   }
 
   Future<void> _deleteSelected() async {
@@ -7826,6 +8112,7 @@ class _ItemGridState extends State<ItemGrid> {
     }
     if (!mounted) return;
     setState(_selected.clear);
+    _reportSelecting();
     await widget.onChanged();
     if (mounted) showSnack(context, '$deleted file(s) deleted');
   }
@@ -7834,6 +8121,11 @@ class _ItemGridState extends State<ItemGrid> {
   Widget build(BuildContext context) {
     // Drop selections for items that no longer exist (unlocked/deleted).
     _selected.removeWhere((id) => !widget.items.any((i) => i.id == id));
+    if (_selecting != _reportedSelecting) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _reportSelecting();
+      });
+    }
     return Column(
       children: [
         if (_selecting)
@@ -7869,7 +8161,7 @@ class _ItemGridState extends State<ItemGrid> {
                 IconButton(
                   tooltip: 'Clear selection',
                   icon: const Icon(Icons.close_rounded, color: _kMuted),
-                  onPressed: () => setState(_selected.clear),
+                  onPressed: _clearSelection,
                 ),
               ],
             ),
@@ -8162,7 +8454,12 @@ class ThumbView extends StatelessWidget {
         }
         final bytes = snapshot.data;
         if (bytes == null || snapshot.hasError) return _placeholder();
-        return Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true);
+        return Image.memory(
+          bytes,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (context, error, stackTrace) => _placeholder(),
+        );
       },
     );
   }
@@ -9397,10 +9694,44 @@ class _ImageViewerScreenState extends State<ImageViewerScreen>
   }
 }
 
-/// A photo/PDF page that can be pinch- or double-tap-zoomed. Panning is
-/// only enabled while zoomed in, so at normal size one-finger drags go
-/// to the surrounding PageView (swipe between photos/pages) instead of
-/// being swallowed by the viewer.
+/// Scale recognizer that does NOT claim a one-finger drag while the
+/// image is at normal size (v0.6.6). InteractiveViewer's recognizer
+/// claimed the gesture arena on a large first move event (past pan
+/// slop in one jump, as batched device events do), so the surrounding
+/// PageView never received the swipe and photos/PDF pages would not
+/// change — panEnabled:false only made its update handler return
+/// early, after it had already won the arena. This recognizer simply
+/// never resolves "accepted" for a single pointer while unzoomed, so
+/// the PageView's drag recognizer wins and the swipe happens. A
+/// second finger (pinch) or a drag while zoomed claims normally.
+class _ZoomScaleGestureRecognizer extends ScaleGestureRecognizer {
+  _ZoomScaleGestureRecognizer({required this.isZoomed});
+
+  /// Whether the image is currently zoomed in (pan allowed).
+  final bool Function() isZoomed;
+
+  @override
+  void resolve(GestureDisposition disposition) {
+    if (disposition == GestureDisposition.accepted &&
+        pointerCount < 2 &&
+        !isZoomed()) {
+      // One finger at normal size: stay out of the arena so the
+      // PageView swipe wins. Tracking continues, so if a second
+      // finger lands (pinch) this recognizer can still claim.
+      return;
+    }
+    super.resolve(disposition);
+  }
+}
+
+/// A photo/PDF page that can be pinch- or double-tap-zoomed. At normal
+/// size one-finger drags go to the surrounding PageView (swipe between
+/// photos/pages); while zoomed in they pan the image instead, and the
+/// PageView is NeverScrollable (see the viewers). Transform math is
+/// manual (no InteractiveViewer — see [_ZoomScaleGestureRecognizer]):
+/// scale is clamped to 1–6, zoom anchors on the focal point, and the
+/// scaled image is clamped to the viewport so it cannot be dragged
+/// off-screen.
 class _ZoomableImage extends StatefulWidget {
   final Uint8List bytes;
   final ValueChanged<bool> onZoomChanged;
@@ -9412,9 +9743,19 @@ class _ZoomableImage extends StatefulWidget {
 }
 
 class _ZoomableImageState extends State<_ZoomableImage> {
+  static const double _minScale = 1;
+  static const double _maxScale = 6;
+  static const double _doubleTapScale = 2.5;
+
   final _controller = TransformationController();
   bool _zoomed = false;
   Offset _doubleTapPosition = Offset.zero;
+  Size _viewport = Size.zero;
+
+  // Gesture-start snapshot for focal-anchored scaling.
+  Matrix4 _startMatrix = Matrix4.identity();
+  Offset _startFocal = Offset.zero;
+  double _startScale = 1;
 
   @override
   void initState() {
@@ -9437,30 +9778,141 @@ class _ZoomableImageState extends State<_ZoomableImage> {
     }
   }
 
+  /// Clamps [matrix] (uniform scale + translation only) so the scaled
+  /// viewport-sized child never leaves a gap at the edges: centred
+  /// when it fits, edge-clamped when it overflows.
+  Matrix4 _clamped(Matrix4 matrix) {
+    if (_viewport.isEmpty) return matrix;
+    final scale = matrix.getMaxScaleOnAxis();
+    final scaledW = _viewport.width * scale;
+    final scaledH = _viewport.height * scale;
+    double clampAxis(double t, double scaled, double view) {
+      if (scaled <= view) return (view - scaled) / 2;
+      return t.clamp(view - scaled, 0.0);
+    }
+
+    final tx = clampAxis(matrix.storage[12], scaledW, _viewport.width);
+    final ty = clampAxis(matrix.storage[13], scaledH, _viewport.height);
+    return Matrix4.identity()
+      ..translateByDouble(tx, ty, 0, 1)
+      ..scaleByDouble(scale, scale, scale, 1);
+  }
+
+  void _onScaleStart(ScaleStartDetails details) {
+    _startMatrix = _controller.value.clone();
+    _startFocal = details.localFocalPoint;
+    _startScale = _startMatrix.getMaxScaleOnAxis();
+  }
+
+  void _onScaleUpdate(ScaleUpdateDetails details) {
+    final targetScale = (_startScale * details.scale).clamp(
+      _minScale,
+      _maxScale,
+    );
+    final ratio = targetScale / _startScale;
+    // Anchor on the focal point: the child point under the fingers at
+    // gesture start stays under the (possibly moved) focal point.
+    final focal = details.localFocalPoint;
+    final matrix = Matrix4.identity()
+      ..translateByDouble(focal.dx, focal.dy, 0, 1)
+      ..scaleByDouble(ratio, ratio, ratio, 1)
+      ..translateByDouble(-_startFocal.dx, -_startFocal.dy, 0, 1)
+      ..multiply(_startMatrix);
+    _controller.value = _clamped(matrix);
+  }
+
   void _toggleZoom() {
     if (_zoomed) {
       _controller.value = Matrix4.identity();
     } else {
-      const scale = 2.5;
       final p = _doubleTapPosition;
-      _controller.value = Matrix4.identity()
-        ..translateByDouble(-p.dx * (scale - 1), -p.dy * (scale - 1), 0, 1)
-        ..scaleByDouble(scale, scale, scale, 1);
+      final matrix = Matrix4.identity()
+        ..translateByDouble(p.dx, p.dy, 0, 1)
+        ..scaleByDouble(_doubleTapScale, _doubleTapScale, _doubleTapScale, 1)
+        ..translateByDouble(-p.dx, -p.dy, 0, 1);
+      _controller.value = _clamped(matrix);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onDoubleTapDown: (details) => _doubleTapPosition = details.localPosition,
-      onDoubleTap: _toggleZoom,
-      child: InteractiveViewer(
-        transformationController: _controller,
-        minScale: 1,
-        maxScale: 6,
-        panEnabled: _zoomed,
-        child: Center(child: Image.memory(widget.bytes, gaplessPlayback: true)),
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _viewport = constraints.biggest;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onDoubleTapDown: (details) =>
+              _doubleTapPosition = details.localPosition,
+          onDoubleTap: _toggleZoom,
+          child: RawGestureDetector(
+            behavior: HitTestBehavior.opaque,
+            gestures: {
+              _ZoomScaleGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                    _ZoomScaleGestureRecognizer
+                  >(
+                    () => _ZoomScaleGestureRecognizer(isZoomed: () => _zoomed),
+                    (recognizer) {
+                      recognizer.onStart = _onScaleStart;
+                      recognizer.onUpdate = _onScaleUpdate;
+                    },
+                  ),
+            },
+            child: ClipRect(
+              child: AnimatedBuilder(
+                animation: _controller,
+                builder: (context, child) =>
+                    Transform(transform: _controller.value, child: child),
+                child: SizedBox.expand(
+                  child: Center(
+                    child: Image.memory(
+                      widget.bytes,
+                      gaplessPlayback: true,
+                      // A damaged image says so plainly instead of a
+                      // red error box; the page still swipes (the
+                      // gesture detectors wrap this whole area).
+                      errorBuilder: (context, error, stackTrace) =>
+                          const Padding(
+                            padding: EdgeInsets.all(32),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.broken_image_outlined,
+                                  size: 52,
+                                  color: _kMuted,
+                                ),
+                                SizedBox(height: 16),
+                                Text(
+                                  'This image could not be shown',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                SizedBox(height: 8),
+                                Text(
+                                  'The file may be damaged. '
+                                  'Swipe to see the next one.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: _kMuted,
+                                    fontSize: 14,
+                                    height: 1.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -9645,7 +10097,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> with _ItemActions {
                       border: Border.all(color: _kBorder, width: 0.7),
                     ),
                     child: Text(
-                      'Page ${bnNum(_current + 1)} / ${bnNum(pages)}',
+                      'Page ${_current + 1} / $pages',
                       style: const TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w600,
@@ -9708,7 +10160,16 @@ class _MediaViewerScreenState extends State<MediaViewerScreen>
     try {
       final status = await vault.playMedia(_item.id);
       if (!mounted) return;
-      if (status != 'ok') {
+      if (status == 'playbackError') {
+        // The native player reported a decode/playback failure
+        // (v0.6.6) — say so plainly instead of closing silently.
+        showSnack(
+          context,
+          'This file could not be played. It may be damaged, or '
+          'in a format this phone cannot play.',
+          duration: const Duration(seconds: 6),
+        );
+      } else if (status != 'ok') {
         showSnack(context, 'Could not play this file');
       }
     } catch (_) {

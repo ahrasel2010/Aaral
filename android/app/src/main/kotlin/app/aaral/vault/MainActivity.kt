@@ -505,6 +505,13 @@ class MainActivity : FlutterFragmentActivity() {
                         mapOf("status" to "invalid")
                     } else {
                         vaultManager.real.storeRecoverySlot(words)
+                        // Fresh backup with the NEW recovery slot
+                        // (v0.6.6): older cloud backups still open
+                        // only with the old 24 words, so connected
+                        // Drive/Telegram get a re-backup scheduled
+                        // right away instead of waiting for the
+                        // next file change.
+                        scheduleCloudBackups()
                         mapOf("status" to "ok")
                     }
                 }
@@ -1815,7 +1822,15 @@ class MainActivity : FlutterFragmentActivity() {
                 // not lock the vault.
                 val pending = pendingVideoPlayer
                 pendingVideoPlayer = null
-                pending?.success(mapOf("status" to "ok"))
+                // A decode/playback failure in the player is
+                // reported to Dart (v0.6.6) so the UI can say the
+                // file could not be played instead of the player
+                // closing silently.
+                val playbackError = data?.getBooleanExtra(
+                    VideoPlayerActivity.EXTRA_PLAYBACK_ERROR, false)
+                    ?: false
+                pending?.success(mapOf("status" to
+                    if (playbackError) "playbackError" else "ok"))
             }
             REQUEST_SHARE -> {
                 // Share sheet closed; result code is unreliable for
@@ -4047,6 +4062,6 @@ class MainActivity : FlutterFragmentActivity() {
         private const val PREF_INTRUDER_LAST_SEEN = "intruder_last_seen_ms"
         private const val INTRUDER_KEY_ALIAS = "aaral_intruder_key_v1"
         private const val PREF_GUIDE_LANGUAGE = "guide_language"
-        private const val APP_VERSION = "0.6.2"
+        private const val APP_VERSION = AppVersion.VERSION
     }
 }
